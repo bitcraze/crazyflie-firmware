@@ -48,6 +48,7 @@ void apiserviceStorageInit(void);
 
 #ifdef UNIT_TEST_MODE
 #include <stdbool.h>
+#include <stdint.h>
 
 /** Forget the index, results and readiness between host tests. */
 void apiserviceStorageResetForTest(void);
@@ -56,6 +57,10 @@ void apiserviceStorageResetForTest(void);
  * complete it then, or not to simulate a provider that never answers.
  */
 void apiserviceStorageSetWaitHookForTest(void (*hook)(void));
+/** The store's test clock, in ms: only its busy retry delays move it. */
+uint32_t apiserviceStorageNowMsForTest(void);
+/** Move the test clock, for example by the time an answer takes. */
+void apiserviceStorageAdvanceMsForTest(uint32_t ms);
 /** Called with each console line, as formatted, without its prefix. */
 void apiserviceStorageSetPrintHookForTest(void (*hook)(const char *line));
 /** True when no buffer of the store holds step bytes any more. */

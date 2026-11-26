@@ -427,4 +427,24 @@ config APISERVICE_STORAGE_POLL_MS
         an endpoint's scripts on the first check that finds it ready after
         it was not, including the first check after boot.
 
+config APISERVICE_STORAGE_BUSY_RETRY_MS
+    int "Retry period of a step answered busy, in ms"
+    depends on APISERVICE_STORAGE
+    range 10 1000
+    default 100
+    help
+        A step whose endpoint answers BUSY is sent again, unchanged, after
+        this delay: BUSY means the same request will succeed later, for
+        example while the Camera Deck's camera starts.
+
+config APISERVICE_STORAGE_BUSY_TIMEOUT_MS
+    int "Longest busy retrying of one step, in ms"
+    depends on APISERVICE_STORAGE
+    range 0 30000
+    default 3000
+    help
+        A step answered BUSY is retried, but never sent later than this
+        time after its first send; its last answer is then its result, and
+        a BUSY fails the step. 0 turns the retries off.
+
 endmenu

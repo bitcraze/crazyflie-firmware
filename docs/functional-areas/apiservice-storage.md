@@ -52,7 +52,8 @@ a state, answer `unknown_path`. `SET` on a read-only state answers
 Requests to `cf:stm32` are answered one at a time by the firmware's local
 API Service task, which also runs the replays. A `storage.run` is answered
 when the run ends, after the steps' own responses. A run, a `storage.run` or
-a [replay](#replay), holds the following requests until it ends. The
+a [replay](#replay), holds the following requests until it ends, its
+[busy retries](#busy-steps) included: up to about 3 s for each step. The
 endpoint holds two requests; more answer `ENOBUFS` in the tunnel.
 
 ## Encodings
@@ -165,6 +166,8 @@ record: [step, endpoint_id, status, api_error]
 A step fails when its `status` or its `api_error` is not 0. A failed step
 stops its script: the following steps are not sent and get `ECANCELED`.
 Other scripts still run.
+A step answered `busy` is first retried for a while, see
+[Busy steps](#busy-steps); its record holds its last answer.
 
 ## Paths
 
@@ -317,10 +320,30 @@ The store has one request in flight: until the endpoint finally completes
 a step that hit the guard time, every step to every endpoint fails with
 `EBUSY` (16).
 
+### Busy steps
+
+By the `bitcraze.api` protocol, `busy` is transient: the same request, sent
+again unchanged, will succeed. An endpoint can answer it for a path that is
+not up yet, such as the Camera Deck's camera settings right after its link
+comes up. So a step answered `busy`, during a replay or a `storage.run`, is
+sent again, unchanged, every `APISERVICE_STORAGE_BUSY_RETRY_MS` (100 ms),
+until it gets another answer. It is not sent later than
+`APISERVICE_STORAGE_BUSY_TIMEOUT_MS` (3 s) after its first send: when the
+next send would fall after that, the retries stop. The last answer is the step's
+result: a step still answered `busy` then fails with `api_error` `busy`, and
+the rest of its script is skipped. The next step is never sent while one is
+being retried. Other errors, and transport failures such as `ENOTCONN` when
+the link goes down, are not retried.
+
+Retrying adds to how long a run takes: each step can be retried for up to
+3 s, so a script whose every step is busy for almost that long takes about
+3 s per step. A client waiting for `storage.run` should allow for it.
+
 Every run prints one line on the console, without any value:
 
 ```text
 APISTORE: deck:bcCam "my_settings": 3 steps OK
+APISTORE: deck:bcCam "": 2 steps OK after 7 busy retries
 APISTORE: deck:bcCam "": step 1 SET camera.exposure: invalid_value, 1 skipped
 APISTORE: deck:bcCam "": step 0 SET camera.exposure: errno 128, 1 skipped
 ```
@@ -402,3 +425,5 @@ power-safe is a separate piece of work, not done here.
 | `APISERVICE_STORAGE_BYTES` | 1024 | 256 to 4096. Budget for all scripts, with their kve header and key, see [Budget](#budget). |
 | `APISERVICE_STORAGE_MAX_SCRIPTS` | 8 | 1 to 32. Number of scripts. |
 | `APISERVICE_STORAGE_POLL_MS` | 100 | 10 to 10000. Readiness check period for replay. |
+| `APISERVICE_STORAGE_BUSY_RETRY_MS` | 100 | 10 to 1000. Delay before sending again a step answered `busy`. |
+| `APISERVICE_STORAGE_BUSY_TIMEOUT_MS` | 3000 | 0 to 30000. How long a step is retried while answered `busy`, from its first send. 0 turns retrying off. |

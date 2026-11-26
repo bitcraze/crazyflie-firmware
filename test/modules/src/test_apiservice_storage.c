@@ -190,10 +190,14 @@ typedef struct {
   int refuse;            ///< Refuse every submit with this error, as a full link does.
   const uint8_t *answer; ///< Answer every submit with these bytes, byte 1 the wire ID.
   size_t answerLength;
+  unsigned busyCount;    ///< Answer the first busyCount submits with BUSY.
+  bool offlineAfterBusy; ///< Go not ready after a BUSY answer.
+  uint32_t answerMs;     ///< Test clock time each answer takes.
   unsigned submits;
   ApiserviceRequest *last;
   uint8_t messages[16][64];
   size_t lengths[16];
+  uint32_t times[16];    ///< The store's test clock at each submit.
 } FakeProvider;
 
 static FakeProvider cam;
@@ -220,6 +224,7 @@ static int fakeSubmit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *req
   if (fake->submits < 16u) {
     memcpy(fake->messages[fake->submits], message, length < 64u ? length : 64u);
     fake->lengths[fake->submits] = length;
+    fake->times[fake->submits] = apiserviceStorageNowMsForTest();
   }
   fake->submits++;
   fake->last = request;
@@ -229,12 +234,19 @@ static int fakeSubmit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *req
   if (fake->hold) {
     return 0;
   }
+  apiserviceStorageAdvanceMsForTest(fake->answerMs);
   if (fake->answer != NULL) {
     uint8_t answer[8];
     TEST_ASSERT_LESS_OR_EQUAL(sizeof(answer), fake->answerLength);
     memcpy(answer, fake->answer, fake->answerLength);
     answer[1] = message[1];
     apiserviceRequestComplete(request, 0, answer, fake->answerLength);
+  } else if (fake->submits <= fake->busyCount) {
+    const uint8_t busy[] = {0x82, message[1], APISERVICE_ERROR_BUSY, 0u};
+    if (fake->offlineAfterBusy) {
+      fake->ready = false;
+    }
+    apiserviceRequestComplete(request, 0, busy, sizeof(busy));
   } else if (fake->linkDownOnCall == fake->submits) {
     apiserviceRequestComplete(request, fake->linkDownStatus != 0 ? fake->linkDownStatus : ENOTCONN,
                               NULL, 0u);
@@ -1765,6 +1777,125 @@ void testRunWithANullArgumentRunsEverything(void) {
   at += assertGroup(&data[at], camMySettings, sizeof(camMySettings), ok, 2u);
   TEST_ASSERT_EQUAL_UINT(length, at);
   TEST_ASSERT_EQUAL_UINT(4u, cam.submits);
+}
+
+// ---- Busy retries ----
+
+#define BUSY_RETRY_MS 100u
+#define BUSY_TIMEOUT_MS 3000u
+
+static void writeGoldenAndCapture(void) {
+  lineCount = 0u;
+  apiserviceStorageSetPrintHookForTest(capture);
+  const Buffer steps = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+}
+
+void testBusyStepIsRetriedUntilItSucceeds(void) {
+  writeGoldenAndCapture();
+  cam.busyCount = 3u;
+  runScript(camDefault, sizeof(camDefault));
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record ok[] = {{0, camEndpoint.id, 0, 0}, {1, camEndpoint.id, 0, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, camDefault, sizeof(camDefault), ok, 2u), length);
+
+  // Step 0 four times, the same request, one retry period apart; step 1
+  // only after step 0 succeeded.
+  TEST_ASSERT_EQUAL_UINT(5u, cam.submits);
+  for (unsigned i = 0; i < 4u; i++) {
+    TEST_ASSERT_EQUAL_UINT(cam.lengths[0], cam.lengths[i]);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(&cam.messages[0][2], &cam.messages[i][2], cam.lengths[0] - 2u);
+    TEST_ASSERT_EQUAL_UINT32(i * BUSY_RETRY_MS, cam.times[i]);
+  }
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(&stepExposure[3], &cam.messages[4][2], sizeof(stepExposure) - 3u);
+  TEST_ASSERT_EQUAL_UINT32(3u * BUSY_RETRY_MS, cam.times[4]);
+  TEST_ASSERT_EQUAL_UINT(1u, lineCount);
+  TEST_ASSERT_EQUAL_STRING("deck:bcCam \"\": 2 steps OK after 3 busy retries\n", lines[0]);
+}
+
+void testBusyUntilTheTimeoutFailsTheStep(void) {
+  writeGoldenAndCapture();
+  cam.busyCount = 1000u;
+  runScript(camDefault, sizeof(camDefault));
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record busy[] = {
+    {0, camEndpoint.id, 0, APISERVICE_ERROR_BUSY}, {1, camEndpoint.id, ECANCELED, 0},
+  };
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, camDefault, sizeof(camDefault), busy, 2u), length);
+  // Sends at 0, 100, ... 3000, the last one at the end of the window.
+  TEST_ASSERT_EQUAL_UINT32(BUSY_TIMEOUT_MS, apiserviceStorageNowMsForTest());
+  TEST_ASSERT_EQUAL_UINT(BUSY_TIMEOUT_MS / BUSY_RETRY_MS + 1u, cam.submits);
+  TEST_ASSERT_EQUAL_STRING("deck:bcCam \"\": step 0 SET camera.auto_exposure: busy, 1 skipped\n",
+                           lines[0]);
+}
+
+void testBusyRetriesStayInsideTheWindow(void) {
+  // Answers taking 70 ms: sends every 170 ms. The one after 2890 would go
+  // at 3060, past the 3000 ms window: it is not sent.
+  writeGoldenAndCapture();
+  cam.busyCount = 1000u;
+  cam.answerMs = 70u;
+  runScript(camDefault, sizeof(camDefault));
+  TEST_ASSERT_EQUAL_UINT(18u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT32(15u * 170u, cam.times[15]);
+  TEST_ASSERT_EQUAL_UINT32(17u * 170u + 70u, apiserviceStorageNowMsForTest());
+  results(camDefault, sizeof(camDefault));
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record busy[] = {
+    {0, camEndpoint.id, 0, APISERVICE_ERROR_BUSY}, {1, camEndpoint.id, ECANCELED, 0},
+  };
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, camDefault, sizeof(camDefault), busy, 2u), length);
+}
+
+void testBusyThenNotConnectedIsNotRetriedFurther(void) {
+  writeGoldenAndCapture();
+  cam.busyCount = 1000u;
+  cam.offlineAfterBusy = true;
+  runScript(camDefault, sizeof(camDefault));
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record failed[] = {{0, camEndpoint.id, ENOTCONN, 0}, {1, camEndpoint.id, ECANCELED, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, camDefault, sizeof(camDefault), failed, 2u), length);
+  // One BUSY, one retry refused by the router, no more.
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT32(BUSY_RETRY_MS, apiserviceStorageNowMsForTest());
+}
+
+void testOtherErrorsAreNotRetried(void) {
+  const uint8_t codes[] = {APISERVICE_ERROR_INVALID_VALUE, APISERVICE_ERROR_COMMAND_REJECTED,
+                           APISERVICE_ERROR_INTERNAL_ERROR};
+  writeGoldenAndCapture();
+  for (size_t i = 0; i < sizeof(codes); i++) {
+    cam.submits = 0u;
+    cam.errorOnCall = 1u;
+    cam.errorCode = codes[i];
+    runScript(camDefault, sizeof(camDefault));
+    size_t length;
+    const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+    const Record failed[] = {{0, camEndpoint.id, 0, codes[i]}, {1, camEndpoint.id, ECANCELED, 0}};
+    TEST_ASSERT_EQUAL_UINT(assertGroup(data, camDefault, sizeof(camDefault), failed, 2u), length);
+    TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  }
+  TEST_ASSERT_EQUAL_UINT32(0u, apiserviceStorageNowMsForTest());
+}
+
+void testReplayRetriesBusyToo(void) {
+  writeGoldenAndCapture();
+  cam.ready = false;
+  apiserviceLocalPollForTest(0u);
+  cam.ready = true;
+  cam.busyCount = 2u;
+  apiserviceLocalPollForTest(100u);
+  TEST_ASSERT_EQUAL_UINT(4u, cam.submits);
+  results(camDefault, sizeof(camDefault));
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record ok[] = {{0, camEndpoint.id, 0, 0}, {1, camEndpoint.id, 0, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, camDefault, sizeof(camDefault), ok, 2u), length);
 }
 
 // ---- Replay ----

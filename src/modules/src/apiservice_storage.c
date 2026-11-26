@@ -73,6 +73,12 @@
 #ifndef CONFIG_APISERVICE_STORAGE_POLL_MS
 #define CONFIG_APISERVICE_STORAGE_POLL_MS 100
 #endif
+#ifndef CONFIG_APISERVICE_STORAGE_BUSY_RETRY_MS
+#define CONFIG_APISERVICE_STORAGE_BUSY_RETRY_MS 100
+#endif
+#ifndef CONFIG_APISERVICE_STORAGE_BUSY_TIMEOUT_MS
+#define CONFIG_APISERVICE_STORAGE_BUSY_TIMEOUT_MS 3000
+#endif
 
 #define MAX_SCRIPT CONFIG_APISERVICE_STORAGE_MAX_SCRIPT
 #define BUDGET CONFIG_APISERVICE_STORAGE_BYTES
@@ -84,6 +90,16 @@
  * completes.
  */
 #define STEP_GUARD_MS 5000u
+
+/**
+ * BUSY means transient: the same request, sent again unchanged, will
+ * succeed. A step answered BUSY is sent again every BUSY_RETRY_MS until it
+ * gets another answer; no send goes later than BUSY_TIMEOUT_MS after its
+ * first one. An endpoint such as the Camera Deck can then answer BUSY for a path
+ * whose hardware is not up yet, right after its link comes up.
+ */
+#define BUSY_RETRY_MS CONFIG_APISERVICE_STORAGE_BUSY_RETRY_MS
+#define BUSY_TIMEOUT_MS CONFIG_APISERVICE_STORAGE_BUSY_TIMEOUT_MS
 
 #define CONTRACT_MAJOR 0u
 #define CONTRACT_MINOR 1u
@@ -200,6 +216,8 @@ static size_t stepLength;
 
 #ifdef UNIT_TEST_MODE
 static void (*waitHook)(void);
+/** The test clock: only the busy retry delays move it. */
+static uint32_t testNowMs;
 static void (*printHook)(const char *line);
 
 /** Format the console line where a test can see it. */
@@ -877,6 +895,25 @@ static void waitStep(void)
 #endif
 }
 
+static uint32_t nowMs(void)
+{
+#ifdef UNIT_TEST_MODE
+  return testNowMs;
+#else
+  return T2M(xTaskGetTickCount());
+#endif
+}
+
+/** Sleep the local task; the router and the other tasks go on. */
+static void sleepMs(uint32_t ms)
+{
+#ifdef UNIT_TEST_MODE
+  testNowMs += ms;
+#else
+  vTaskDelay(M2T(ms));
+#endif
+}
+
 static uint8_t statusByte(int status)
 {
   return (status > 0 && status <= UINT8_MAX) ? (uint8_t)status : (uint8_t)EIO;
@@ -912,10 +949,10 @@ static int stepOutcome(uint8_t *apiError)
 }
 
 /**
- * Send one step through the router and wait for its response.
+ * Send one step through the router once and wait for its response.
  * @return the errno status; *apiError the ERROR code, or 0.
  */
-static int runStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *apiError)
+static int sendStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *apiError)
 {
   *apiError = 0u;
   taskENTER_CRITICAL();
@@ -964,6 +1001,27 @@ static int runStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *ap
   return outcome;
 }
 
+/**
+ * Run one step: send it, and again while it is answered BUSY, see
+ * BUSY_RETRY_MS. A transport failure is not retried. The last answer is the
+ * step's result. *retries counts the sends after the first.
+ */
+static int runStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *apiError,
+                   unsigned *retries)
+{
+  const uint32_t firstSendMs = nowMs();
+  for (;;) {
+    const int status = sendStep(endpoint, step, apiError);
+    // No send after the window: the next one would go at now + retry.
+    if (status != 0 || *apiError != APISERVICE_ERROR_BUSY ||
+        nowMs() - firstSendMs + BUSY_RETRY_MS > BUSY_TIMEOUT_MS) {
+      return status;
+    }
+    sleepMs(BUSY_RETRY_MS);
+    (*retries)++;
+  }
+}
+
 static ApiserviceEndpoint *findEndpoint(const scriptId_t *id)
 {
   const uint8_t count = apiserviceEndpointCount();
@@ -1005,7 +1063,8 @@ static void toString(char *out, size_t size, const uint8_t *bytes, size_t length
  * a failure the step's index, kind and path: never a value, which may be
  * secret.
  */
-static void printRun(const slot_t *slot, const step_t *failed, uint8_t failedIndex)
+static void printRun(const slot_t *slot, const step_t *failed, uint8_t failedIndex,
+                     unsigned retries)
 {
   scriptId_t id;
   slotScriptId(slot, &id);
@@ -1015,8 +1074,13 @@ static void printRun(const slot_t *slot, const step_t *failed, uint8_t failedInd
   toString(name, sizeof(name), id.name, id.nameLength);
 
   if (failed == NULL && failedIndex == UINT8_MAX) {
-    STORAGE_PRINT("%s \"%s\": %d %s OK\n", path, name, slot->stepCount,
-                  slot->stepCount == 1u ? "step" : "steps");
+    if (retries == 0u) {
+      STORAGE_PRINT("%s \"%s\": %d %s OK\n", path, name, slot->stepCount,
+                    slot->stepCount == 1u ? "step" : "steps");
+    } else {
+      STORAGE_PRINT("%s \"%s\": %d %s OK after %d busy retries\n", path, name,
+                    slot->stepCount, slot->stepCount == 1u ? "step" : "steps", (int)retries);
+    }
     return;
   }
   const unsigned skipped = slot->stepCount - failedIndex - 1u;
@@ -1052,6 +1116,7 @@ static void runScript(slot_t *slot)
   bool linkDown = false;
   step_t failedStep = {0};
   uint8_t failedIndex = UINT8_MAX;
+  unsigned retries = 0u;
   size_t at = 0u;
   for (uint8_t i = 0u; i < slot->stepCount; i++) {
     step_t step;
@@ -1068,7 +1133,7 @@ static void runScript(slot_t *slot)
     } else if (endpoint == NULL) {
       status = ENOENT;
     } else {
-      status = runStep(endpoint, &step, &apiError);
+      status = runStep(endpoint, &step, &apiError, &retries);
     }
     slot->resultStatus[i] = status == 0 ? 0u : statusByte(status);
     slot->resultError[i] = apiError;
@@ -1084,7 +1149,7 @@ static void runScript(slot_t *slot)
     }
   }
   // failedStep points into blob: print before wiping it.
-  printRun(slot, failed && !unreadable ? &failedStep : NULL, failedIndex);
+  printRun(slot, failed && !unreadable ? &failedStep : NULL, failedIndex, retries);
   wipeBlob();
   if (linkDown && endpoint != NULL) {
     // The link went down during the run. It may be up again before the next
@@ -1433,12 +1498,23 @@ void apiserviceStorageResetForTest(void)
   indexedFormatCount = 0u;
   stepState = STEP_IDLE;
   waitHook = NULL;
+  testNowMs = 0u;
   printHook = NULL;
 }
 
 void apiserviceStorageSetWaitHookForTest(void (*hook)(void))
 {
   waitHook = hook;
+}
+
+uint32_t apiserviceStorageNowMsForTest(void)
+{
+  return testNowMs;
+}
+
+void apiserviceStorageAdvanceMsForTest(uint32_t ms)
+{
+  testNowMs += ms;
 }
 
 void apiserviceStorageSetPrintHookForTest(void (*hook)(const char *line))
