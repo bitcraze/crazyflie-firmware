@@ -11,6 +11,8 @@ The API is documented in the `storage.h`.
 It currently only implements basic store/fetch/delete functions.
 The data stored are buffers and are stored and fetched using a key string.
 Care must be taken to not use generic keys in order to avoid collision.
+Keys in use start with `prm/` (persistent parameters), `lh/` (Lighthouse
+system) and `aps/` ([API storage](apiservice-storage.md)).
 
 
 ## Embedded KV format

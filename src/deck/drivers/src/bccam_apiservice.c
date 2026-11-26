@@ -14,6 +14,7 @@
 #include <stddef.h>
 
 #include "FreeRTOS.h"
+#include "autoconf.h"
 #include "task.h"
 
 #include "syslink2_apiservice_request_queue.h"
@@ -22,6 +23,28 @@
 
 /** At most queue + outstanding requests live in the link service. */
 #define BCCAM_APISERVICE_PENDING (SYSLINK2_APISERVICE_REQUEST_QUEUE_LENGTH + 1u)
+
+/*
+ * The router's originators can all have requests in flight on this endpoint
+ * at once: every slot of the CRTP bridge, and the one step API storage sends
+ * at a time. The link must take them all, or a replay step sent while a
+ * client fills the bridge fails with ENOBUFS. The check lives here, as the
+ * bridge and the store do not know which endpoints exist.
+ */
+#ifdef CONFIG_CRTP_APISERVICE
+#define BCCAM_APISERVICE_BRIDGE_IN_FLIGHT CONFIG_CRTP_APISERVICE_SLOTS
+#else
+#define BCCAM_APISERVICE_BRIDGE_IN_FLIGHT 0
+#endif
+#ifdef CONFIG_APISERVICE_STORAGE
+#define BCCAM_APISERVICE_STORAGE_IN_FLIGHT 1
+#else
+#define BCCAM_APISERVICE_STORAGE_IN_FLIGHT 0
+#endif
+_Static_assert(BCCAM_APISERVICE_BRIDGE_IN_FLIGHT + BCCAM_APISERVICE_STORAGE_IN_FLIGHT <=
+                 BCCAM_APISERVICE_PENDING,
+               "CRTP_APISERVICE_SLOTS, plus 1 with API storage, must not exceed the "
+               "Camera Deck link's requests in flight");
 
 typedef struct {
   ApiserviceRequest *request;

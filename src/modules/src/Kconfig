@@ -348,11 +348,14 @@ config CRTP_APISERVICE_SLOTS
 config CRTP_APISERVICE_MAX_MESSAGE
     int "Largest API Service message, in bytes"
     depends on CRTP_APISERVICE
+    range 256 1024 if APISERVICE_STORAGE
     range 64 1024
     default 256
     help
         Size of each request slot: the largest API Service message the bridge
-        carries in either direction. Reported to clients as max_message.
+        carries in either direction. Reported to clients as max_message. At
+        least 256 with API storage, whose requests and answers on cf:stm32
+        take up to 256 bytes.
 
 config CRTP_APISERVICE_NOTIFY_BUFFER
     int "Buffer for forwarded notifications, in bytes"
@@ -366,5 +369,62 @@ config CRTP_APISERVICE_NOTIFY_BUFFER
         the client gets a NOTIFY_LOST event. 512 bytes hold about eight Camera
         Deck notifications. 0 turns notification forwarding off: SET_NOTIFY
         then answers ENOSYS.
+
+endmenu
+
+menu "API storage"
+
+config APISERVICE_STORAGE
+    bool "API storage on the cf:stm32 endpoint"
+    default y
+    help
+        Local API Service endpoint cf:stm32, serving the bitcraze.storage
+        contract: scripts of SET and CMD requests kept in the persistent
+        storage and sent to an endpoint, such as the Camera Deck, each time
+        it comes up.
+
+config APISERVICE_STORAGE_MAX_SCRIPT
+    int "Largest script, in bytes of steps"
+    depends on APISERVICE_STORAGE
+    range 16 208
+    default 180
+    help
+        Largest steps size of one script. The whole storage.write must also
+        fit a 256-byte API Service message, the message size of cf:stm32 and
+        the smallest CRTP_APISERVICE_MAX_MESSAGE with API storage: 18 bytes
+        of CMD overhead, the script_id (3 bytes, the target path of up to 27
+        bytes and the name of up to 31 bytes), then the steps. The range
+        keeps a default script (empty name) of this size within the message
+        on any target path; a script with a long name has less room. Clients
+        check it when they record a script.
+
+config APISERVICE_STORAGE_BYTES
+    int "Storage budget, in bytes"
+    depends on APISERVICE_STORAGE
+    range 256 4096
+    default 1024
+    help
+        Bytes of persistent storage all scripts may take. A script takes
+        its script_id plus its steps, plus 8 or 9 bytes of kve header and
+        key. The persistent storage is 7 kB, shared with the parameters and
+        the Lighthouse system.
+
+config APISERVICE_STORAGE_MAX_SCRIPTS
+    int "Number of scripts"
+    depends on APISERVICE_STORAGE
+    range 1 32
+    default 8
+    help
+        Number of scripts the store holds.
+
+config APISERVICE_STORAGE_POLL_MS
+    int "Readiness poll period, in ms"
+    depends on APISERVICE_STORAGE
+    range 10 10000
+    default 100
+    help
+        How often the store checks whether the endpoints are ready. It runs
+        an endpoint's scripts on the first check that finds it ready after
+        it was not, including the first check after boot.
 
 endmenu

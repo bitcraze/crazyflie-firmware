@@ -52,3 +52,4 @@ different numbers for the same errors.
 | ETIMEDOUT | 116  | Connection timed out |
 | EMSGSIZE | 122   | Message too long |
 | ENOTCONN | 128   | Not connected |
+| ECANCELED | 140  | Operation canceled |

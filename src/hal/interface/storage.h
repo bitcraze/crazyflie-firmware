@@ -31,6 +31,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /**
  * Initialize the storage subsystem.
@@ -115,3 +116,13 @@ void storagePrintStats();
  * @return false  Format failed
  */
 bool storageReformat();
+
+/**
+ * @brief Number of reformats since boot.
+ *
+ * For code that keeps an index of stored values in RAM: when the count
+ * changes, every value is gone and the index must be rebuilt.
+ *
+ * @return the count, which only grows
+ */
+uint32_t storageFormatCount(void);

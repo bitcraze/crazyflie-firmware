@@ -55,6 +55,8 @@
 #include "console.h"
 #include "apiservice.h"
 #include "crtp_apiservice.h"
+#include "apiservice_local.h"
+#include "apiservice_storage.h"
 #include "usblink.h"
 #include "mem.h"
 #include "crtp_mem.h"
@@ -143,6 +145,12 @@ void systemInit(void)
 
   configblockInit();
   storageInit();
+#ifdef CONFIG_APISERVICE_STORAGE
+  // Before systemStart() freezes the endpoints. The local task waits for
+  // systemStart() before reading the storage, which storageTest() checks.
+  apiserviceStorageInit();
+  apiserviceLocalInit();
+#endif
   workerInit();
   adcInit();
   ledseqInit();

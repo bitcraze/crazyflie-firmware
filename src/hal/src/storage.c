@@ -63,6 +63,7 @@
 #endif
 
 static SemaphoreHandle_t storageMutex;
+static volatile uint32_t formatCount;
 
 static size_t readEeprom(size_t address, void* data, size_t length)
 {
@@ -225,6 +226,7 @@ bool storageReformat() {
 
   kveFormat(&kve);
   bool pass = kveCheck(&kve);
+  formatCount++;
 
   xSemaphoreGive(storageMutex);
 
@@ -257,6 +259,11 @@ void storagePrintStats()
 }
 
 static bool storageStats;
+
+uint32_t storageFormatCount(void)
+{
+  return formatCount;
+}
 
 static void printStats(void)
 {
