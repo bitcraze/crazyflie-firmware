@@ -43,6 +43,11 @@ void testUnknownOperationIsInvalid(void) {
   TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
 }
 
+void testPathLimitFollowsTheFrame(void) {
+  /* A GET frame: kind, request_id, path_len, then the path. */
+  TEST_ASSERT_EQUAL_UINT(SYSLINK2_APISERVICE_FRAME_MAX_LEN - 3u, SYSLINK2_APISERVICE_PATH_MAX_LEN);
+}
+
 void testPathLengthLimits(void) {
   syslink2_apiservice_request_t request = make_request(SYSLINK2_APISERVICE_KIND_GET, "a");
   request.path_len = 0u;
@@ -62,47 +67,30 @@ void testNonPrintablePathIsInvalid(void) {
   TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
 }
 
-void testSetValueChecks(void) {
+void testSetValueIsForwardedWhateverItsType(void) {
+  /* The endpoint answers the API error for a value it does not take. */
   syslink2_apiservice_request_t request = make_request(SYSLINK2_APISERVICE_KIND_SET, "a.b");
-  request.value.type = 0x18u; /* out of scope */
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
+  request.value.type = 0x18u; /* not named by this firmware */
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
+  request.value.type = 0x22u; /* not named either */
+  request.value.len = 4u;
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
   request.value.type = SYSLINK2_APISERVICE_TYPE_U16;
   request.value.len = 1u;
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.len = 2u;
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
+  request.value.type = SYSLINK2_APISERVICE_TYPE_U64;
+  request.value.len = 9u;
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
   request.value.type = SYSLINK2_APISERVICE_TYPE_BOOL;
   request.value.len = 1u;
   request.value.data[0] = 2u;
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.data[0] = 1u;
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
-}
-
-void testSetValueChecks64Bit(void) {
-  syslink2_apiservice_request_t request = make_request(SYSLINK2_APISERVICE_KIND_SET, "a.b");
-  request.value.type = SYSLINK2_APISERVICE_TYPE_U64;
-  request.value.len = 4u;
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.len = 8u;
+  request.value.type = SYSLINK2_APISERVICE_TYPE_NULL;
+  request.value.len = 1u;
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.type = SYSLINK2_APISERVICE_TYPE_I64;
-  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.len = 9u;
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
-}
-
-void testSetValueChecksString(void) {
-  syslink2_apiservice_request_t request = make_request(SYSLINK2_APISERVICE_KIND_SET, "a.b");
   request.value.type = SYSLINK2_APISERVICE_TYPE_STRING;
-  request.value.len = 0u;
-  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
-  memcpy(request.value.data, "hello", 5);
-  request.value.len = 5u;
-  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.data[2] = 0u;
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.type = SYSLINK2_APISERVICE_TYPE_BYTES;
+  memcpy(request.value.data, "a\0b", 3);
+  request.value.len = 3u;
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
 }
 
@@ -135,6 +123,13 @@ void testSetMustFitInOneFrame(void) {
   TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
   request.path_len = 51u;
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
+  /* Even a null value needs its 2 header bytes. */
+  request.value.type = SYSLINK2_APISERVICE_TYPE_NULL;
+  request.value.len = 0u;
+  request.path_len = SYSLINK2_APISERVICE_PATH_MAX_LEN - 1u;
+  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
+  request.path_len = SYSLINK2_APISERVICE_PATH_MAX_LEN - 2u;
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
 }
 
 void testGetWithLongStringValueFieldIsValid(void) {
@@ -161,17 +156,19 @@ void testCmdWithoutArgumentDoesNotReadValue(void) {
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
 }
 
-void testCmdArgumentIsChecked(void) {
+void testCmdArgumentIsForwardedWhateverItsType(void) {
   syslink2_apiservice_request_t request = make_request(SYSLINK2_APISERVICE_KIND_CMD, "a.b");
   request.has_argument = true;
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
-  request.value.type = 0x18u; /* out of scope */
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
+  request.value.type = 0x18u; /* not named by this firmware */
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
   request.value.type = SYSLINK2_APISERVICE_TYPE_NULL;
   request.value.len = 1u;
-  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
   request.value.len = 0u;
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
+  request.value.len = SYSLINK2_APISERVICE_VALUE_MAX_LEN + 1u;
+  TEST_ASSERT_FALSE(syslink2_apiservice_codec_request_valid(&request));
 }
 
 void testCmdArgumentMustFitInOneFrame(void) {
@@ -287,6 +284,32 @@ void testDecodeRawSetString(void) {
   TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
 }
 
+void testDecodeRawSetOfAnUnknownTypeIsForwarded(void) {
+  const uint8_t raw[] = { 0x02, 8, 1, 'q', 0x22, 4, 1, 2, 3, 4 };
+  syslink2_apiservice_request_t request;
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_decode_request(raw, sizeof(raw), &request));
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
+  const syslink2_apiservice_frame_t frame =
+    syslink2_apiservice_codec_encode_set(8, request.path, request.path_len, &request.value);
+  TEST_ASSERT_EQUAL_UINT8(sizeof(raw), frame.len);
+  TEST_ASSERT_EQUAL_MEMORY(raw, frame.data, sizeof(raw));
+}
+
+void testDecodeRawGetWithLongestPath(void) {
+  uint8_t raw[SYSLINK2_APISERVICE_FRAME_MAX_LEN];
+  memset(raw, 'x', sizeof(raw));
+  raw[0] = 0x01;
+  raw[1] = 7;
+  raw[2] = SYSLINK2_APISERVICE_PATH_MAX_LEN;
+  syslink2_apiservice_request_t request;
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_decode_request(raw, sizeof(raw), &request));
+  TEST_ASSERT_TRUE(syslink2_apiservice_codec_request_valid(&request));
+  const syslink2_apiservice_frame_t frame =
+    syslink2_apiservice_codec_encode_get(7, request.path, request.path_len);
+  TEST_ASSERT_EQUAL_UINT8(SYSLINK2_APISERVICE_FRAME_MAX_LEN, frame.len);
+  TEST_ASSERT_EQUAL_MEMORY(raw, frame.data, sizeof(raw));
+}
+
 void testDecodeRawPathOverMaxIsRejected(void) {
   uint8_t raw[3 + SYSLINK2_APISERVICE_PATH_MAX_LEN + 1];
   memset(raw, 'x', sizeof(raw));
@@ -322,7 +345,8 @@ void testEncodeSetU32(void) {
 }
 
 void testEncodeSetWithLongestPathFitsFrame(void) {
-  char path[SYSLINK2_APISERVICE_PATH_MAX_LEN];
+  /* The longest path of a SET with a 4-byte value. */
+  char path[SYSLINK2_APISERVICE_FRAME_MAX_LEN - 9u];
   memset(path, 'x', sizeof(path));
   const syslink2_apiservice_value_t value = { .type = 0x14, .len = 4 };
   const syslink2_apiservice_frame_t frame =
@@ -416,20 +440,30 @@ void testDecodeNullValue(void) {
   TEST_ASSERT_EQUAL_UINT8(0, response.value.len);
 }
 
-void testDecodeNullValueWithDataIsInvalidValue(void) {
-  const uint8_t bytes[] = { 0x81, 4, 0x00, 1, 7 };
-  syslink2_apiservice_frame_t frame = frame_of(bytes, sizeof(bytes));
+/* The codec does not interpret received values: each is forwarded as is. */
+static void assert_value_forwarded(const uint8_t *bytes, uint8_t len) {
+  syslink2_apiservice_frame_t frame = frame_of(bytes, len);
   syslink2_apiservice_response_t response;
   TEST_ASSERT_EQUAL(SYSLINK2_APISERVICE_FRAME_CLASS_RESPONSE, syslink2_apiservice_codec_decode(&frame, &response));
-  TEST_ASSERT_FALSE(response.value_valid);
+  TEST_ASSERT_TRUE(response.value_valid);
+  TEST_ASSERT_EQUAL_UINT8(bytes[2], response.value.type);
+  TEST_ASSERT_EQUAL_UINT8(bytes[3], response.value.len);
+  TEST_ASSERT_EQUAL_MEMORY(&bytes[4], response.value.data, bytes[3]);
 }
 
-void testDecodeValueOutOfScopeIsResponseWithInvalidValue(void) {
-  const uint8_t bytes[] = { 0x81, 4, 0x18, 3, 1, 2, 3 }; /* unknown type */
-  syslink2_apiservice_frame_t frame = frame_of(bytes, sizeof(bytes));
-  syslink2_apiservice_response_t response;
-  TEST_ASSERT_EQUAL(SYSLINK2_APISERVICE_FRAME_CLASS_RESPONSE, syslink2_apiservice_codec_decode(&frame, &response));
-  TEST_ASSERT_FALSE(response.value_valid);
+void testDecodeNullValueWithDataIsForwarded(void) {
+  const uint8_t bytes[] = { 0x81, 4, 0x00, 1, 7 };
+  assert_value_forwarded(bytes, sizeof(bytes));
+}
+
+void testDecodeValueOfAnUnknownTypeIsForwarded(void) {
+  const uint8_t bytes[] = { 0x81, 4, 0x18, 3, 1, 2, 3 };
+  assert_value_forwarded(bytes, sizeof(bytes));
+}
+
+void testDecodeValueOfUnknownType0x22IsForwarded(void) {
+  const uint8_t bytes[] = { 0x81, 4, 0x22, 4, 1, 2, 3, 4 };
+  assert_value_forwarded(bytes, sizeof(bytes));
 }
 
 void testDecodeValueI64(void) {
@@ -443,12 +477,9 @@ void testDecodeValueI64(void) {
   TEST_ASSERT_EQUAL_MEMORY(&bytes[4], response.value.data, 8);
 }
 
-void testDecodeValue64BitWrongLengthIsInvalidValue(void) {
+void testDecodeValue64BitWrongLengthIsForwarded(void) {
   const uint8_t bytes[] = { 0x81, 4, 0x16, 4, 1, 2, 3, 4 };
-  syslink2_apiservice_frame_t frame = frame_of(bytes, sizeof(bytes));
-  syslink2_apiservice_response_t response;
-  TEST_ASSERT_EQUAL(SYSLINK2_APISERVICE_FRAME_CLASS_RESPONSE, syslink2_apiservice_codec_decode(&frame, &response));
-  TEST_ASSERT_FALSE(response.value_valid);
+  assert_value_forwarded(bytes, sizeof(bytes));
 }
 
 void testDecodeValueString(void) {
@@ -471,12 +502,9 @@ void testDecodeValueEmptyString(void) {
   TEST_ASSERT_EQUAL_UINT8(0, response.value.len);
 }
 
-void testDecodeStringWithNulIsInvalidValue(void) {
+void testDecodeStringWithNulIsForwarded(void) {
   const uint8_t bytes[] = { 0x81, 4, 0x20, 3, 'a', 0, 'b' };
-  syslink2_apiservice_frame_t frame = frame_of(bytes, sizeof(bytes));
-  syslink2_apiservice_response_t response;
-  TEST_ASSERT_EQUAL(SYSLINK2_APISERVICE_FRAME_CLASS_RESPONSE, syslink2_apiservice_codec_decode(&frame, &response));
-  TEST_ASSERT_FALSE(response.value_valid);
+  assert_value_forwarded(bytes, sizeof(bytes));
 }
 
 void testDecodeBytesWithNulIsValid(void) {
@@ -504,12 +532,9 @@ void testDecodeLongestBytesValue(void) {
   TEST_ASSERT_EQUAL_MEMORY(&bytes[4], response.value.data, SYSLINK2_APISERVICE_VALUE_MAX_LEN);
 }
 
-void testDecodeBadBoolIsInvalidValue(void) {
+void testDecodeBadBoolIsForwarded(void) {
   const uint8_t bytes[] = { 0x81, 4, 0x01, 1, 2 };
-  syslink2_apiservice_frame_t frame = frame_of(bytes, sizeof(bytes));
-  syslink2_apiservice_response_t response;
-  TEST_ASSERT_EQUAL(SYSLINK2_APISERVICE_FRAME_CLASS_RESPONSE, syslink2_apiservice_codec_decode(&frame, &response));
-  TEST_ASSERT_FALSE(response.value_valid);
+  assert_value_forwarded(bytes, sizeof(bytes));
 }
 
 void testDecodeValueLengthMismatchIsMalformed(void) {
@@ -591,6 +616,11 @@ void testEncodeResponseOk(void) {
 
 void testEncodeResponseValue(void) {
   const uint8_t bytes[] = { 0x81, 5, 0x14, 4, 0x78, 0x56, 0x34, 0x12 };
+  assert_round_trip(bytes, sizeof(bytes));
+}
+
+void testEncodeResponseValueOfAnUnknownType(void) {
+  const uint8_t bytes[] = { 0x81, 5, 0x22, 4, 1, 2, 3, 4 };
   assert_round_trip(bytes, sizeof(bytes));
 }
 

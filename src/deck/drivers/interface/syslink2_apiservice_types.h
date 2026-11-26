@@ -17,8 +17,13 @@
  * so these are limited further, see the request checks.
  */
 #define SYSLINK2_APISERVICE_VALUE_MAX_LEN 60u
-/** Longest path of a SET frame with a 4-byte value. */
-#define SYSLINK2_APISERVICE_PATH_MAX_LEN 55u
+/**
+ * Longest path that fits a frame: that of a GET, or of a CMD without an
+ * argument, with 3 header bytes, kind, request_id and path_len, before the
+ * path. A SET frame, and a CMD frame with an argument, also holds the value,
+ * so these are limited further, see the request checks.
+ */
+#define SYSLINK2_APISERVICE_PATH_MAX_LEN (SYSLINK2_APISERVICE_FRAME_MAX_LEN - 3u)
 /** Longest detail that fits an ERROR frame. */
 #define SYSLINK2_APISERVICE_DETAIL_MAX_LEN 60u
 
@@ -30,7 +35,10 @@
 #define SYSLINK2_APISERVICE_KIND_VALUE 0x81u
 #define SYSLINK2_APISERVICE_KIND_ERROR 0x82u
 
-/* Value type codes in scope. */
+/*
+ * Value type codes this firmware names. The codec does not interpret the
+ * type: values of any type are forwarded.
+ */
 #define SYSLINK2_APISERVICE_TYPE_NULL 0x00u
 #define SYSLINK2_APISERVICE_TYPE_BOOL 0x01u
 #define SYSLINK2_APISERVICE_TYPE_U8 0x10u
@@ -158,7 +166,11 @@ typedef struct {
   uint8_t request_id;
   /** Valid only when kind is VALUE and value_valid is true. */
   syslink2_apiservice_value_t value;
-  /** Valid only when kind is VALUE. */
+  /**
+   * Valid only when kind is VALUE. False when the value does not fit value,
+   * which a frame of at most SYSLINK2_APISERVICE_FRAME_MAX_LEN bytes cannot
+   * hold.
+   */
   bool value_valid;
   /** Valid only when kind is ERROR. */
   uint8_t error_code;
