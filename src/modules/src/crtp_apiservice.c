@@ -44,6 +44,7 @@
 #include <string.h>
 
 #include "FreeRTOS.h"
+#include "autoconf.h"
 #include "task.h"
 #include "queue.h"
 
