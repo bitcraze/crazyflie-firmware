@@ -4,7 +4,8 @@ page_id: persistent_storage
 ---
 
 The Crazyflie has a persistent storage subsystem that is intended to be used for configuration and other rarely written data.
-The 7kB of the internal EEPROM is used for storage.
+The 7kB of the internal EEPROM is used for storage. They are not exposed over CRTP: the EEPROM memory
+(`MEM_TYPE_EEPROM`) only covers the config block area before them.
 Fetching data should be fairly fast, storing data can be very slow if the storage space needs to be defragmented/garbage collected.
 
 The API is documented in the `storage.h`.

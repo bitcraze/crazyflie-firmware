@@ -23,9 +23,12 @@ This version has some limits:
   not its length. `storage.free` and the `storage full` refusal count the
   bytes really stored, so with the masked size they tell the total length
   of a script's secret values, see [Steps](#steps).
-- A step flagged secret is stored in clear. A deleted or rewritten script,
-  secrets included, also stays in the EEPROM bytes until the persistent
-  storage reuses that space.
+- A step flagged secret is stored in clear in the EEPROM. A deleted or
+  rewritten script, secrets included, also stays in the EEPROM bytes until
+  the persistent storage reuses that space. These bytes are not readable
+  over CRTP: the EEPROM memory
+  ([`MEM_TYPE_EEPROM`](memory-subsystem/MEM_TYPE_EEPROM.md)) exposes only
+  the config block. Physical access to the EEPROM is out of scope.
 - The store relies on the persistent storage to write a script atomically,
   which it does not do yet, see [Power cuts](#power-cuts).
 

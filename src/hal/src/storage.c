@@ -50,9 +50,8 @@
 
 // Low level memory access
 
-// ToDo: Shall we handle partition elsewhere?
-#define KVE_PARTITION_START (1024)
-#define KVE_PARTITION_LENGTH (7*1024)
+#define KVE_PARTITION_START EEPROM_KVE_PARTITION_START
+#define KVE_PARTITION_LENGTH EEPROM_KVE_PARTITION_LENGTH
 
 #define DEFAULT_DEFRAG_ON_STARTUP true
 
