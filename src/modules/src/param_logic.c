@@ -219,6 +219,31 @@ static int paramGetLen(uint16_t index)
   return paramLength;
 }
 
+/**
+ * Ask the param's validating setter, if any, whether [data] may be written.
+ *
+ * @param index  The param index
+ * @param data  The requested value, possibly unaligned. NULL asks whether the
+ *              stored persistent value may be cleared.
+ *
+ * @return true if the param has no setter or if the setter accepts the value
+ **/
+static bool paramSetterAccepts(uint16_t index, const void *data)
+{
+  if (!params[index].setter) {
+    return true;
+  }
+
+  if (data == NULL) {
+    return params[index].setter(NULL);
+  }
+
+  // Hand the setter an aligned copy, the CRTP payload is not aligned
+  uint64_t value = 0;
+  memcpy(&value, data, paramGetLen(index));
+  return params[index].setter(&value);
+}
+
 void paramLogicInit(void)
 {
   int i;
@@ -347,6 +372,14 @@ void paramWriteProcess(CRTPPacket *p)
   if (params[index].type & PARAM_RONLY)
     return;
 
+  if (!paramSetterAccepts(index, valptr)) {
+    // Refused: nothing is written, reply with the current value so that the
+    // client's cached value stays right.
+    paramGet(index, valptr);
+    crtpSendPacketBlock(p);
+    return;
+  }
+
   paramSet(index, valptr);
 
   crtpSendPacketBlock(p);
@@ -390,6 +423,10 @@ static char paramWriteByNameProcess(char* group, char* name, int type, void *val
 
   if (params[index].type & PARAM_RONLY) {
     return EACCES;
+  }
+
+  if (!paramSetterAccepts(index, valptr)) {
+    return EPERM;
   }
 
   paramSet(index, valptr);
@@ -549,6 +586,10 @@ void paramSetInt(paramVarId_t varid, int valuei)
   ASSERT(PARAM_VARID_IS_VALID(varid));
   ASSERT((params[varid.index].type & (PARAM_TYPE_INT | PARAM_RONLY)) == PARAM_TYPE_INT);
 
+  if (!paramSetterAccepts(varid.index, &valuei)) {
+    return;
+  }
+
   paramSize = paramSet(varid.index, (void *)&valuei);
 
 #ifndef CONFIG_PARAM_SILENT_UPDATES
@@ -576,6 +617,10 @@ void paramSetFloat(paramVarId_t varid, float valuef)
 {
   ASSERT(PARAM_VARID_IS_VALID(varid));
   ASSERT((params[varid.index].type & (PARAM_TYPE_FLOAT | PARAM_RONLY)) == PARAM_TYPE_FLOAT);
+
+  if (!paramSetterAccepts(varid.index, &valuef)) {
+    return;
+  }
 
   *(float *)params[varid.index].address = valuef;
 
@@ -861,6 +906,15 @@ void paramPersistentClear(CRTPPacket *p)
     return;
   }
 
+  // Clearing reverts the param to its default value at next boot, the
+  // validating setter gets to refuse it.
+  if (!paramSetterAccepts(index, NULL)) {
+    p->data[3] = EPERM;
+    p->size = 4;
+    crtpSendPacketBlock(p);
+    return;
+  }
+
   // Assemble key string, e.g. "prm/pid_rate.kp"
   char key[KEY_LEN] = {0};
   generateStorageKey(index, key);
@@ -881,6 +935,7 @@ static bool persistentParamFromStorage(const char *key, void *buffer, size_t len
   paramVarId_t varId = paramGetVarIdFromComplete(completeName);
 
   if (PARAM_VARID_IS_VALID(varId) && paramIsPersistent(varId.index)) {
+    // Loading the stored value bypasses the validating setter on purpose
     paramSet(varId.index, buffer);
   }
 

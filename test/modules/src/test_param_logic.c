@@ -36,6 +36,33 @@ static int8_t myShortPersistent = 0;
 static float myFloat = 0.0f;
 static uint8_t myReadOnly = 42;
 static uint8_t myExtendedParam = 0;
+static uint8_t mySetterParam = 0;
+static float mySetterFloat = 0.0f;
+
+// Validating setter mock
+static bool setterAccepts = true;
+static int setterCalls = 0;
+static bool setterGotNull = false;
+static uint8_t setterLastUint8 = 0;
+static float setterLastFloat = 0.0f;
+
+static bool testSetterUint8(const void *newValue) {
+  setterCalls++;
+  setterGotNull = (newValue == NULL);
+  if (newValue) {
+    setterLastUint8 = *(const uint8_t *)newValue;
+  }
+  return setterAccepts;
+}
+
+static bool testSetterFloat(const void *newValue) {
+  setterCalls++;
+  setterGotNull = (newValue == NULL);
+  if (newValue) {
+    setterLastFloat = *(const float *)newValue;
+  }
+  return setterAccepts;
+}
 
 // Storage fetch mock
 static int32_t* fetchMockBuffer = 0;
@@ -66,6 +93,8 @@ PARAM_ADD_CORE(PARAM_INT8 | PARAM_PERSISTENT, myShortPersistent, &myShortPersist
 PARAM_ADD_CORE(PARAM_UINT8 | PARAM_RONLY, myReadOnly, &myReadOnly)
 { .type = (0x0100 | PARAM_UINT8 | PARAM_EXTENDED) & 0xFF, .extended_type = 1, .name = "myExtendedParam", .address = &myExtendedParam, .callback = 0, .getter = 0 },
 PARAM_ADD_FULL(PARAM_UINT8, myGetterParam, &myUint8, 0, testGetter)
+PARAM_ADD_WITH_SETTER(PARAM_UINT8 | PARAM_PERSISTENT, mySetterParam, &mySetterParam, testSetterUint8)
+PARAM_ADD_CORE_WITH_SETTER(PARAM_FLOAT, mySetterFloat, &mySetterFloat, testSetterFloat)
 PARAM_GROUP_STOP(myGroup)
 
 CRTPPacket replyPk;
@@ -86,6 +115,15 @@ void setUp(void) {
   fetchMockBufferLength = 0;
   fetchMockExpectedKey = "";
   capturedForeachFunc = 0;
+
+  // Set up validating setter mock
+  setterAccepts = true;
+  setterCalls = 0;
+  setterGotNull = false;
+  setterLastUint8 = 0;
+  setterLastFloat = 0.0f;
+  mySetterParam = 0;
+  mySetterFloat = 0.0f;
 
   paramLogicInit();
 }
@@ -796,4 +834,245 @@ void testStorageInitSkipsNonPersistentParam(void) {
 
   // Assert
   TEST_ASSERT_EQUAL_FLOAT(0.0f, myFloat);
+}
+
+// ============================================================================
+// Tests for validating setters (PARAM_ADD_WITH_SETTER)
+// ============================================================================
+
+static void fillIdPacket(CRTPPacket *pk, paramVarId_t varid, int offset) {
+  pk->data[offset] = varid.id & 0xffu;
+  pk->data[offset + 1] = (varid.id >> 8) & 0xffu;
+}
+
+void testWriteProcessAcceptedBySetterWritesValue(void) {
+  // Fixture
+  CRTPPacket testPk;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterParam");
+  fillIdPacket(&testPk, varid, 0);
+  testPk.data[2] = 7;
+  testPk.size = 3;
+
+  crtpSendPacketBlock_StubWithCallback(crtpReply);
+
+  // Test
+  paramWriteProcess(&testPk);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_EQUAL_UINT8(7, setterLastUint8);
+  TEST_ASSERT_EQUAL_UINT8(7, mySetterParam);
+  TEST_ASSERT_EQUAL_UINT8(7, replyPk.data[2]);
+}
+
+void testWriteProcessRefusedBySetterKeepsValueAndEchoesCurrent(void) {
+  // Fixture
+  CRTPPacket testPk;
+  mySetterParam = 3;
+  setterAccepts = false;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterParam");
+  fillIdPacket(&testPk, varid, 0);
+  testPk.data[2] = 0;
+  testPk.size = 3;
+
+  crtpSendPacketBlock_StubWithCallback(crtpReply);
+
+  // Test
+  paramWriteProcess(&testPk);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_EQUAL_UINT8(0, setterLastUint8);
+  TEST_ASSERT_EQUAL_UINT8(3, mySetterParam);
+  TEST_ASSERT_EQUAL_UINT8(3, replyPk.size);
+  TEST_ASSERT_EQUAL_UINT8(varid.id & 0xffu, replyPk.data[0]);
+  TEST_ASSERT_EQUAL_UINT8(3, replyPk.data[2]);
+}
+
+void testWriteProcessSetterGetsAlignedFloat(void) {
+  // Fixture
+  CRTPPacket testPk;
+  float requested = 1.25f;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterFloat");
+  fillIdPacket(&testPk, varid, 0);
+  memcpy(&testPk.data[2], &requested, sizeof(requested));
+  testPk.size = 6;
+
+  crtpSendPacketBlock_StubWithCallback(crtpReply);
+
+  // Test
+  paramWriteProcess(&testPk);
+
+  // Assert
+  TEST_ASSERT_EQUAL_FLOAT(requested, setterLastFloat);
+  TEST_ASSERT_EQUAL_FLOAT(requested, mySetterFloat);
+}
+
+static uint8_t buildSetByName(CRTPPacket *pk, const char *group, const char *name, uint8_t type, const void *value, int valueLen) {
+  memset(pk->data, 0, sizeof(pk->data));
+  pk->data[0] = MISC_SETBYNAME;
+  int i = 1;
+  strcpy((char *)&pk->data[i], group);
+  i += strlen(group) + 1;
+  strcpy((char *)&pk->data[i], name);
+  i += strlen(name) + 1;
+  uint8_t typeIndex = i;
+  pk->data[i++] = type;
+  memcpy(&pk->data[i], value, valueLen);
+  pk->size = i + valueLen;
+  return typeIndex;
+}
+
+void testSetByNameRefusedBySetter(void) {
+  // Fixture
+  CRTPPacket testPk;
+  uint8_t requested = 0;
+  mySetterParam = 5;
+  setterAccepts = false;
+  uint8_t errorIndex = buildSetByName(&testPk, "myGroup", "mySetterParam", PARAM_UINT8, &requested, 1);
+
+  crtpSendPacketBlock_StubWithCallback(crtpReply);
+
+  // Test
+  paramSetByName(&testPk);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_EQUAL_UINT8(5, mySetterParam);
+  TEST_ASSERT_EQUAL_UINT8(EPERM, replyPk.data[errorIndex]);
+}
+
+void testSetByNameAcceptedBySetter(void) {
+  // Fixture
+  CRTPPacket testPk;
+  uint8_t requested = 9;
+  uint8_t errorIndex = buildSetByName(&testPk, "myGroup", "mySetterParam", PARAM_UINT8, &requested, 1);
+
+  crtpSendPacketBlock_StubWithCallback(crtpReply);
+
+  // Test
+  paramSetByName(&testPk);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_EQUAL_UINT8(9, mySetterParam);
+  TEST_ASSERT_EQUAL_UINT8(0, replyPk.data[errorIndex]);
+}
+
+void testSetIntRefusedBySetter(void) {
+  // Fixture
+  mySetterParam = 4;
+  setterAccepts = false;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterParam");
+  // crtpIsConnected/crtpSendPacket intentionally not expected: a refused
+  // value must not be announced to the client.
+
+  // Test
+  paramSetInt(varid, 0);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_EQUAL_UINT8(0, setterLastUint8);
+  TEST_ASSERT_EQUAL_UINT8(4, mySetterParam);
+}
+
+void testSetIntAcceptedBySetter(void) {
+  // Fixture
+  crtpIsConnected_IgnoreAndReturn(0);
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterParam");
+
+  // Test
+  paramSetInt(varid, 200);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_EQUAL_UINT8(200, setterLastUint8);
+  TEST_ASSERT_EQUAL_UINT8(200, mySetterParam);
+}
+
+void testSetFloatRefusedBySetter(void) {
+  // Fixture
+  mySetterFloat = 2.0f;
+  setterAccepts = false;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterFloat");
+
+  // Test
+  paramSetFloat(varid, 3.0f);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_EQUAL_FLOAT(3.0f, setterLastFloat);
+  TEST_ASSERT_EQUAL_FLOAT(2.0f, mySetterFloat);
+}
+
+void testPersistentClearRefusedBySetter(void) {
+  // Fixture
+  CRTPPacket testPk;
+  setterAccepts = false;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterParam");
+  testPk.data[0] = MISC_PERSISTENT_CLEAR;
+  fillIdPacket(&testPk, varid, 1);
+
+  crtpSendPacketBlock_StubWithCallback(crtpReply);
+  // storageDelete intentionally not expected
+
+  // Test
+  paramPersistentClear(&testPk);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_TRUE(setterGotNull);
+  TEST_ASSERT_EQUAL_UINT8(4, replyPk.size);
+  TEST_ASSERT_EQUAL_UINT8(EPERM, replyPk.data[3]);
+}
+
+void testPersistentClearAcceptedBySetter(void) {
+  // Fixture
+  CRTPPacket testPk;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterParam");
+  testPk.data[0] = MISC_PERSISTENT_CLEAR;
+  fillIdPacket(&testPk, varid, 1);
+
+  crtpSendPacketBlock_StubWithCallback(crtpReply);
+  storageDelete_ExpectAndReturn("prm/myGroup.mySetterParam", true);
+
+  // Test
+  paramPersistentClear(&testPk);
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_TRUE(setterGotNull);
+  TEST_ASSERT_EQUAL_UINT8(0, replyPk.data[3]);
+}
+
+void testPersistentStoreDoesNotCallSetter(void) {
+  // Fixture
+  mySetterParam = 1;
+  setterAccepts = false;
+  paramVarId_t varid = paramGetVarId("myGroup", "mySetterParam");
+  storageStore_ExpectAndReturn("prm/myGroup.mySetterParam", &mySetterParam, 1, true);
+
+  // Test
+  bool result = paramPersistentStoreByVarId(varid);
+
+  // Assert
+  TEST_ASSERT_TRUE(result);
+  TEST_ASSERT_EQUAL_INT(0, setterCalls);
+}
+
+void testStorageInitBypassesSetter(void) {
+  // Fixture
+  setterAccepts = false;
+  uint8_t storedValue = 1;
+
+  storageForeach_StubWithCallback(storageForeachMockFunc);
+
+  // Test
+  paramLogicStorageInit();
+  TEST_ASSERT_NOT_NULL(capturedForeachFunc);
+  capturedForeachFunc("prm/myGroup.mySetterParam", &storedValue, sizeof(storedValue));
+
+  // Assert
+  TEST_ASSERT_EQUAL_INT(0, setterCalls);
+  TEST_ASSERT_EQUAL_UINT8(1, mySetterParam);
 }
