@@ -218,6 +218,21 @@ void controllerMellinger(controllerMellinger_t* self, control_t *control, const 
     self->z_axis_desired = mcolumn(R_cmd, 2);
 
     thrust = setpoint->thrust;
+  } else if (setpoint->mode.roll  == modeVelocity &&
+             setpoint->mode.pitch == modeVelocity &&
+             setpoint->mode.yaw   == modeVelocity &&
+             setpoint->mode.z     == modeDisable) { // Rate mode
+    // Set desired attitude to the current attitude so that it has no effect.
+    x_axis_desired       = mcolumn(R, 0);
+    y_axis_desired       = mcolumn(R, 1);
+    self->z_axis_desired = mcolumn(R, 2);
+
+    // Clear attitude integrals from previous modes to avoid constant offset when switching modes
+    self->i_error_m_x = 0;
+    self->i_error_m_y = 0;
+    self->i_error_m_z = 0;
+
+    thrust = setpoint->thrust;
   } else {
     // Fallback for any other mode combination, e.g. hover, zDistance and the supervisor level-out.
     // Only z and leveling are honoured: level with the current yaw, with z Abs hold the z setpoint,
