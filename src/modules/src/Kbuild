@@ -38,6 +38,7 @@ obj-$(CONFIG_POWER_DISTRIBUTION_FLAPPER) += power_distribution_flapper.o
 obj-y += pptraj_compressed.o
 obj-y += pptraj.o
 obj-y += queuemonitor.o
+obj-y += radio_bl_lock.o
 obj-y += range.o
 obj-y += sensfusion6.o
 obj-y += serial_4way_avrootloader.o

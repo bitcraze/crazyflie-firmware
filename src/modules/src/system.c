@@ -78,6 +78,7 @@
 #include "i2cdev.h"
 #include "autoconf.h"
 #include "vcp_esc_passthrough.h"
+#include "radio_bl_lock.h"
 #if CONFIG_ENABLE_CPX
   #include "cpxlink.h"
 #endif
@@ -216,6 +217,11 @@ void systemTask(void *arg)
   // Enabling incoming syslink messages to be added to the queue.
   // This should probably be done later, but deckInit() takes a long time if this is done later.
   uartslkEnableIncoming();
+
+  // Tell the nRF51 about the radio bootloader USB lock before the radio is
+  // enabled. Persistent params are loaded by commInit() and the nRF51 ack can
+  // now be received.
+  radioBlLockStart();
 
   memInit();
   deckInit();
@@ -403,11 +409,8 @@ void systemRequestNRFVersion()
 
 void systemSendRadioReady()
 {
-  SyslinkPacket slp;
-
-  slp.type = SYSLINK_RADIO_READY;
-  slp.length = 0;
-  syslinkSendPacket(&slp);
+  // Carries the radio bootloader lock flags as payload
+  radioBlLockSendRadioReady();
 }
 
 void systemSyslinkReceive(SyslinkPacket *slp)
@@ -421,6 +424,10 @@ void systemSyslinkReceive(SyslinkPacket *slp)
     }
     memcpy(&nrf_version, &slp->data[0], len );
     DEBUG_PRINT("NRF51 version: %s\n", nrf_version);
+  }
+  else if (slp->type == SYSLINK_SYS_RADIO_BL_LOCK)
+  {
+    radioBlLockSyslinkReceive(slp);
   }
 }
 
