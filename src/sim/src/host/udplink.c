@@ -63,12 +63,6 @@ static int udplinkSetEnable(bool enable)
   return 0;
 }
 
-static int udplinkReset(void)
-{
-  peerKnown = false;
-  return 0;
-}
-
 static bool udplinkIsConnected(void)
 {
   return peerKnown;
@@ -96,7 +90,6 @@ static struct crtpLinkOperations udplinkOp = {
   .sendPacket        = udplinkSendPacket,
   .receivePacket     = udplinkReceivePacket,
   .isConnected       = udplinkIsConnected,
-  .reset             = udplinkReset,
 };
 
 static void udplinkRxTask(void *param)
