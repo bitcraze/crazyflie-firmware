@@ -43,7 +43,13 @@
 static bool eepromTestWriteRead(void);
 #endif
 
-static uint32_t handleMemGetSize(const uint8_t internal_id) { return EEPROM_SIZE; }
+/** Over CRTP, the EEPROM ends where the persistent storage partition starts. */
+#define MEM_SIZE EEPROM_KVE_PARTITION_START
+
+_Static_assert(EEPROM_KVE_PARTITION_START + EEPROM_KVE_PARTITION_LENGTH <= EEPROM_SIZE,
+               "the persistent storage partition must fit the EEPROM");
+
+static uint32_t handleMemGetSize(const uint8_t internal_id) { return MEM_SIZE; }
 static bool handleMemRead(const uint8_t internal_id, const uint32_t memAddr, const uint8_t readLen, uint8_t* buffer);
 static bool handleMemWrite(const uint8_t internal_id, const uint32_t memAddr, const uint8_t writeLen, const uint8_t* buffer);
 static const MemoryHandlerDef_t memDef = {
@@ -246,10 +252,15 @@ bool eepromWritePage(uint8_t* buffer, uint16_t writeAddr)
   return false;
 }
 
+/** True when [memAddr, memAddr + length) is inside the CRTP memory, without overflow. */
+static bool memRangeIsValid(const uint32_t memAddr, const uint8_t length) {
+  return memAddr <= MEM_SIZE && length <= MEM_SIZE - memAddr;
+}
+
 static bool handleMemRead(const uint8_t internal_id, const uint32_t memAddr, const uint8_t readLen, uint8_t* buffer) {
   bool result = false;
 
-  if (memAddr + readLen <= EEPROM_SIZE) {
+  if (memRangeIsValid(memAddr, readLen)) {
     if (eepromReadBuffer(buffer, memAddr, readLen)) {
       result = true;
     }
@@ -261,7 +272,7 @@ static bool handleMemRead(const uint8_t internal_id, const uint32_t memAddr, con
 static bool handleMemWrite(const uint8_t internal_id, const uint32_t memAddr, const uint8_t writeLen, const uint8_t* buffer) {
   bool result = false;
 
-  if (memAddr + writeLen <= EEPROM_SIZE) {
+  if (memRangeIsValid(memAddr, writeLen)) {
     if (eepromWriteBuffer(buffer, memAddr, writeLen)) {
       result = true;
     }

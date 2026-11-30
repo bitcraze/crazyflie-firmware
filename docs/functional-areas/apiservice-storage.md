@@ -1,0 +1,432 @@
+---
+title: API storage
+page_id: apiservice_storage
+---
+
+API storage keeps scripts of `bitcraze.api` requests in the Crazyflie's
+persistent storage and sends them to an endpoint each time it comes up. A
+client uses it to make settings stick: for example, a script for the Camera
+Deck (`deck:bcCam`) that sets its exposure is sent every time the deck's link
+comes up, after every boot, without a client connected.
+
+The store is served by the Crazyflie's own [API Service](crtp/crtp_apiservice.md)
+endpoint, `cf:stm32`, under the `bitcraze.storage` service contract, version
+0.1, mounted at the namespace `storage`. A client reaches it like any other
+endpoint, through the CRTP port 10 tunnel.
+
+This version has some limits:
+
+- A script targets one endpoint, by its path. Contract targets are refused.
+- There is no link security: any client can read, write, delete and run
+  scripts.
+- A step flagged secret is masked when read back: its content is hidden,
+  not its length. `storage.free` and the `storage full` refusal count the
+  bytes really stored, so with the masked size they tell the total length
+  of a script's secret values, see [Steps](#steps).
+- A step flagged secret is stored in clear in the EEPROM. A deleted or
+  rewritten script, secrets included, also stays in the EEPROM bytes until
+  the persistent storage reuses that space. These bytes are not readable
+  over CRTP: the EEPROM memory
+  ([`MEM_TYPE_EEPROM`](memory-subsystem/MEM_TYPE_EEPROM.md)) exposes only
+  the config block. Physical access to the EEPROM is out of scope.
+- The store relies on the persistent storage to write a script atomically,
+  which it does not do yet, see [Power cuts](#power-cuts).
+
+## The cf:stm32 endpoint
+
+`cf:stm32` is an endpoint served by the STM32 firmware itself. It is always
+ready, and takes requests and returns responses of up to 256 bytes. It serves:
+
+- `GET meta.schema_modules`: the contracts it implements, as `bytes`:
+  `count`, then for each module `ns_len, ns, id_len, id, major, minor`. With
+  API storage:
+
+  ```text
+  01 07 "storage" 10 "bitcraze.storage" 00 01
+  ```
+
+- the `storage.*` paths below.
+
+Any other path answers `unknown_path`. A path is either a state, read with
+`GET`, or a command, run with `CMD`. `GET` or `SET` on a command, and `CMD` on
+a state, answer `unknown_path`. `SET` on a read-only state answers
+`operation_not_supported`.
+
+Requests to `cf:stm32` are answered one at a time by the firmware's local
+API Service task, which also runs the replays. A `storage.run` is answered
+when the run ends, after the steps' own responses. A run, a `storage.run` or
+a [replay](#replay), holds the following requests until it ends, its
+[busy retries](#busy-steps) included: up to about 3 s for each step. The
+endpoint holds two requests; more answer `ENOBUFS` in the tunnel.
+
+## Encodings
+
+All integers are little endian.
+
+### script_id
+
+A script is named by its `script_id`, which says how long it is:
+
+```text
+Endpoint target:  [0x00, path_len, path, name_len, name]
+Contract target:  [0x01, id_len, contract_id, major, minor, name_len, name]
+```
+
+Contract targets are refused in this version. Their layout is reserved as shown, so
+that clients can already list such scripts when a later firmware stores them.
+
+- `path` is the endpoint path, 1 to 27 printable ASCII bytes (0x20 to 0x7e),
+  such as `deck:bcCam`. The endpoint must be online when a script with
+  steps is written; a delete does not need it, see
+  [storage.write](#storagewrite).
+- `name` is 0 to 31 bytes of `[a-z0-9_.]`. The empty name is the endpoint's
+  default script. A client that stores a single setting may name its one-step
+  script with the setting's path, such as `camera.exposure`; a path outside
+  these rules cannot be used as a name.
+
+Default script of `deck:bcCam`:
+
+```text
+00 0a 64 65 63 6b 3a 62 63 43 61 6d 00
+```
+
+Script `my_settings` of `deck:bcCam`:
+
+```text
+00 0a 64 65 63 6b 3a 62 63 43 61 6d 0b 6d 79 5f 73 65 74 74 69 6e 67 73
+```
+
+### Steps
+
+A script is one or more steps, one after the other:
+
+```text
+[len, kind, flags, path_len, path, value TLV?]
+```
+
+- `len` counts the bytes after itself.
+- From `kind` on, a step is an API Service request whose `request_id` byte holds
+  the step flags. `kind` is `SET` (0x02), with exactly one value, or `CMD`
+  (0x03), with zero or one value. `path` is at least one byte of printable
+  ASCII (0x20 to 0x7e), as it is printed on the console. A value is a TLV
+  `type, len, data` that ends exactly with the step.
+- The store only checks the framing of a value: a known fixed-size type
+  (`null`, `bool`, the integers) must have its length, and any other type,
+  known or not, is kept as opaque bytes. The endpoint validates the values
+  when the script runs.
+- `flags` bit 0 is secret; the other bits must be 0.
+
+Step `SET camera.auto_exposure = false`:
+
+```text
+1a 02 00 14 "camera.auto_exposure" 01 01 00
+```
+
+Step `SET camera.exposure = u32 10000` (10 ms, in microseconds):
+
+```text
+18 02 00 0f "camera.exposure" 14 04 10 27 00 00
+```
+
+At run time the store copies the step's request, puts 0 in its `request_id`
+byte and submits it to the endpoint through the router, like any originator.
+The router puts its own ID there.
+
+A script's `crc` and `size` are the CRC-32 (IEEE, as `zlib.crc32` and the
+[console catalog](crtp/crtp_console.md)) and the length of its steps **as
+`storage.read` returns them**: with every secret value replaced by a null TLV
+`00 00`. A CRC of the stored bytes would tell a short secret, as CRC-32 is
+linear. A client can check `storage.read`'s answer against its `crc`, and
+compare it with the masked form of its own copy to skip a write.
+
+Masking hides the content of secret values, not their length:
+`storage.free` and the `storage full` refusal count the bytes really
+stored, so comparing them with the masked size tells the total length of
+a script's secret values. This is a known limitation of this version.
+
+### Results
+
+The results of a script's last run are a group:
+
+```text
+[script_id, count, count × record]
+record: [step, endpoint_id, status, api_error]
+```
+
+- `step` is the step index, from 0.
+- `endpoint_id` is the endpoint's catalog ID, or `0xff` when no endpoint has
+  the script's path.
+- `status` is 0 when the step was answered, otherwise a
+  [firmware error number](crtp/crtp_error_numbers.md): `ENOTCONN` (128) when
+  the endpoint is not ready, `ENOENT` (2) when it does not exist, `ETIMEDOUT`
+  (116) when it did not answer, `ECANCELED` (140) when the step was skipped,
+  `EBUSY` (16) while an earlier step that timed out is still held by its
+  endpoint (see [Replay](#replay)), or another error from the router or the
+  endpoint's link.
+- `api_error` is 0 when the response was `OK` or `VALUE`, otherwise the code
+  of its `ERROR`.
+
+A step fails when its `status` or its `api_error` is not 0. A failed step
+stops its script: the following steps are not sent and get `ECANCELED`.
+Other scripts still run.
+A step answered `busy` is first retried for a while, see
+[Busy steps](#busy-steps); its record holds its last answer.
+
+## Paths
+
+| Path | Op | Argument | Answer |
+|---|---|---|---|
+| `storage.free` | GET | | `u16`: bytes left in the storage budget |
+| `storage.max_script` | GET | | `u16`: largest steps size of one script |
+| `storage.count` | GET | | `u8`: number of stored scripts |
+| `storage.list` | CMD | `u8` first | `bytes`: records `[script_id, crc u32, size u16]` |
+| `storage.read` | CMD | `bytes` script_id | `bytes`: `[crc u32, steps]` |
+| `storage.write` | CMD | `bytes` `[script_id, steps]` | `OK` |
+| `storage.run` | CMD | `bytes` script_id, or none | `bytes`: results groups |
+| `storage.results` | CMD | `bytes` script_id | `bytes`: one results group |
+
+### storage.list
+
+Lists the scripts in replay order (see [Replay](#replay)), from index
+`first`: as many whole records as fit in the response. `size` is the steps
+size, as `storage.read` returns the steps. The answer is empty when `first` is at or past `storage.count`, so a
+client lists everything by asking again from the next index until it gets an
+empty answer. Without an argument, the list starts at 0.
+
+### storage.read
+
+Answers the script's `crc` and its steps. A secret step comes back with its
+value replaced by a null TLV `00 00`, and its `len` fixed to match; a secret
+`CMD` step without value comes back as is. The `crc` is that of the steps as
+returned. An unknown script answers a `crc` of 0 and no steps, and a script
+that cannot be read back from the persistent storage answers
+`internal_error`.
+
+### storage.write
+
+Replaces the script with the given steps, or adds it. A write without steps
+deletes the script, and answers `OK` also when there was none. The new
+script has no results until it runs.
+
+A script with steps can only be written while its target is online: the
+endpoint is in the catalog and ready, as `GET_STATUS` reports it. Otherwise
+the write answers `command_rejected` (`target not online`) and changes
+nothing. Settings such as the Camera Deck's Wi-Fi therefore cannot be
+changed for a deck that is not there. A malformed write still answers
+`invalid_value`, online or not.
+
+A delete does not need the target: it is accepted whether the endpoint is
+ready, not ready or not in the catalog at all, so the scripts of a deck that
+was removed can be removed too, and so can a script that makes its deck
+crash each time it is replayed. A delete sends nothing to the endpoint. It
+waits for a run in progress to end, as every request does, and a script
+deleted before its endpoint comes up is not replayed. Reading, listing and
+running scripts do not need the target online either.
+
+Each step's request, its bytes after `len`, must also fit the target
+endpoint's own `max_request`, as `GET_STATUS` reports it: the Camera Deck
+takes 64 bytes. A larger step could never be sent, so the write answers
+`invalid_value` (`step too large for target`) and changes nothing.
+
+The whole `storage.write` request must fit the 256-byte messages of
+`cf:stm32` and of the CRTP bridge, whose `max_message` is at least 256 bytes
+in a firmware with API storage: 18 bytes of `CMD` overhead (kind,
+request_id, the path `storage.write` with its length, the value's type and
+length), the script_id, then the steps. The steps can always take
+`storage.max_script` bytes with a default script, whatever the target path;
+a script with a long target path and a long name has a little less room.
+Clients check it when they record a script.
+
+### storage.run
+
+Runs one script now, whatever the state of its endpoint, and answers its
+results group when it ends; an unknown script answers a group with a count of
+0. Without an argument (or with a null value), runs every script in replay
+order, then answers their groups in that order, as many whole groups as fit
+in the response. `storage.results` has the ones left out.
+
+### storage.results
+
+Answers the results group of the script's last run since boot. The count is 0
+when the script never ran or is unknown.
+
+## Errors
+
+| Error | Cause |
+|---|---|
+| `invalid_value` | Malformed script_id or steps, a path that is not printable ASCII, a contract target (`contract targets are not supported yet`), a script for `cf:stm32` itself, steps larger than `storage.max_script` (`script too large`), or a step larger than the target's `max_request` (`step too large for target`). |
+| `unsupported_value_type` | Wrong argument type, such as a `u8` where `bytes` is expected. |
+| `command_rejected` | `target not online`: a write with steps while the target endpoint is absent or not ready (a delete is accepted). `storage full`: no script slot left, or the script does not fit the budget. |
+| `internal_error` | The persistent storage failed to write, or to read a script back. A failed replace by a script of another size may have removed the old script: check with `storage.read`. |
+
+The `ERROR` detail is a short English text for people, not for programs, with two
+exceptions: the `command_rejected` details `target not online` and `storage full` are
+stable, so a client can tell these two cases apart.
+
+## Limits
+
+Two kinds of limits apply. The configuration and validation limits are this
+firmware's choice and may be raised later, so a client must decode longer
+values, in a `storage.list` or `storage.results` answer for example, without
+failing. The wire limits come from the encodings and do not change within
+this contract version.
+
+| Limit | Value | Kind |
+|---|---|---|
+| Target path length | 1 to 27 bytes | configuration and validation |
+| Script name length | 0 to 31 bytes of `[a-z0-9_.]` | configuration and validation |
+| Steps size of one script | `storage.max_script`, 180 bytes by default | configuration and validation |
+| API Service message | 256 bytes on `cf:stm32`; the CRTP bridge's `max_message` is 256 bytes or more | configuration and validation |
+| One step's request | the target endpoint's `max_request` | configuration and validation |
+| Budget | `storage.free` and `APISERVICE_STORAGE_BYTES`, 1024 bytes by default | configuration and validation |
+| Number of scripts | `APISERVICE_STORAGE_MAX_SCRIPTS`, 8 by default | configuration and validation |
+| One step | 255 bytes after its `len` (`u8` length) | wire |
+| One value | 255 bytes of data (`u8` length of the `bitcraze.api` TLV) | wire |
+| Steps of one script | 255 (`u8` step index and record count) | wire |
+
+A `storage.write` must also fit the message, see
+[storage.write](#storagewrite).
+
+At boot, a firmware checks each stored script against its own per-script
+limits and deletes the ones that break them (see
+[Storage layout](#storage-layout)): a script that does not parse, a target
+path or a name longer than it takes, steps larger than its
+`storage.max_script`, a script for `cf:stm32`, a second copy of a
+script_id, and a script in a slot beyond its number of scripts. After a
+downgrade, such a script written by a newer firmware is lost. The budget and
+the message size are not checked at boot: scripts that take more than the
+budget are kept, see [Budget](#budget).
+
+## Replay
+
+The store checks every endpoint's readiness every
+`APISERVICE_STORAGE_POLL_MS`. When an endpoint goes from not ready to ready,
+including the first check after boot, it runs that endpoint's scripts. The
+order is:
+
+1. for one endpoint, the default script first, then the named scripts in byte
+   order of their names;
+2. across endpoints (`storage.list` and running every script), by endpoint
+   path in byte order, then as above.
+
+Readiness is sampled, not followed: an endpoint that goes down and up again
+between two checks, or while the store is busy running scripts or writing,
+is not seen to come up. A run in which a step gets `ENOTCONN`, or
+`ECONNRESET` (104) when the link drops with the step in flight, catches the
+common case: the endpoint is then replayed at the next check that finds it
+ready.
+
+Steps are sent one at a time, each after the previous one is answered. A step
+the endpoint does not answer is failed after a guard time of 5 s; it is
+normally the endpoint's link that times out first (the Camera Deck after 1 s).
+The store has one request in flight: until the endpoint finally completes
+a step that hit the guard time, every step to every endpoint fails with
+`EBUSY` (16).
+
+### Busy steps
+
+By the `bitcraze.api` protocol, `busy` is transient: the same request, sent
+again unchanged, will succeed. An endpoint can answer it for a path that is
+not up yet, such as the Camera Deck's camera settings right after its link
+comes up. So a step answered `busy`, during a replay or a `storage.run`, is
+sent again, unchanged, every `APISERVICE_STORAGE_BUSY_RETRY_MS` (100 ms),
+until it gets another answer. It is not sent later than
+`APISERVICE_STORAGE_BUSY_TIMEOUT_MS` (3 s) after its first send: when the
+next send would fall after that, the retries stop. The last answer is the step's
+result: a step still answered `busy` then fails with `api_error` `busy`, and
+the rest of its script is skipped. The next step is never sent while one is
+being retried. Other errors, and transport failures such as `ENOTCONN` when
+the link goes down, are not retried.
+
+Retrying adds to how long a run takes: each step can be retried for up to
+3 s, so a script whose every step is busy for almost that long takes about
+3 s per step. A client waiting for `storage.run` should allow for it.
+
+Every run prints one line on the console, without any value:
+
+```text
+APISTORE: deck:bcCam "my_settings": 3 steps OK
+APISTORE: deck:bcCam "": 2 steps OK after 7 busy retries
+APISTORE: deck:bcCam "": step 1 SET camera.exposure: invalid_value, 1 skipped
+APISTORE: deck:bcCam "": step 0 SET camera.exposure: errno 128, 1 skipped
+```
+
+## Budget
+
+`storage.free` is what is left of `APISERVICE_STORAGE_BYTES` after what the
+stored scripts take in the persistent storage. A script takes
+
+```text
+3 (kve item header) + key (5 or 6 bytes, aps/<slot>) + script_id + steps
+```
+
+A rewrite only needs room in the budget for the difference between its new
+and old sizes, so the budget does not refuse a rewrite at the same size or
+smaller, even when the store is full, with one exception: when the stored
+scripts take more than the budget, after `APISERVICE_STORAGE_BYTES` was
+lowered or after a downgrade to a firmware with a smaller budget. Boot keeps
+such scripts, `storage.free` is then 0, and a write that leaves more than the
+budget used, a rewrite at the same size included, answers `storage full`
+until scripts are deleted. The budget does not know the free
+space of the persistent storage, which it shares with the parameters and
+the Lighthouse system: a write can still fail there, see `internal_error`
+in [Errors](#errors).
+
+## Storage layout
+
+This section describes the firmware's own format, for people changing it.
+Clients never see it.
+
+Each script takes a slot, and is stored in the
+[persistent storage](persistent_storage.md) under the slot's key
+`aps/<slot>` as one blob:
+
+```text
+[script_id, steps]
+```
+
+the argument of the `storage.write` that wrote it. A write puts the blob
+with one store; a delete removes the key. At boot the store reads every
+slot's blob and deletes the ones it cannot use, so they do not hold budget:
+a blob that does not parse or breaks this firmware's per-script limits (such
+as a longer name or a larger script left by a newer firmware), one that
+targets `cf:stm32`, a later copy of a script_id already found, and an
+`aps/<n>` key beyond the `APISERVICE_STORAGE_MAX_SCRIPTS` slots. It does not
+check the budget, see [Budget](#budget). Each deletion prints one console
+line.
+
+The index of the scripts is kept in RAM; the steps are read from the
+persistent storage when a script is read or run, and the buffers that held
+them are cleared afterwards.
+
+A reformat of the persistent storage (the `system.storageReformat`
+parameter) erases every script. The store sees it, from the persistent
+storage's count of reformats, before its next request or readiness check,
+and rebuilds its index: the scripts and their results are gone without a
+reboot.
+
+The store and the `cf:stm32` endpoint run in their own task, as writes to
+the persistent storage can take long when it needs to be defragmented.
+
+### Power cuts
+
+The store treats a write to the persistent storage as atomic. It is not
+yet: a power cut while the persistent storage appends a value or
+defragments its table can corrupt the table, which the firmware then
+reformats at the next boot, losing the stored scripts and every other
+stored value, such as persistent parameters. The persistent storage also
+removes a value before it appends its replacement of another size, so a
+failed append loses the old value. Making the persistent storage
+power-safe is a separate piece of work, not done here.
+
+## Firmware configuration
+
+| Kconfig | Default | Meaning |
+|---|---|---|
+| `APISERVICE_STORAGE` | y | Build the store and the `cf:stm32` endpoint. |
+| `APISERVICE_STORAGE_MAX_SCRIPT` | 180 | 16 to 208. Largest steps size of one script. The whole `storage.write` must also fit a 256-byte API Service message: 18 bytes of `CMD` overhead, a script_id of up to 61 bytes, then the steps. The range keeps a default script (empty name, 30-byte script_id at most) of this size within the message; a script with a long name has less room. |
+| `APISERVICE_STORAGE_BYTES` | 1024 | 256 to 4096. Budget for all scripts, with their kve header and key, see [Budget](#budget). |
+| `APISERVICE_STORAGE_MAX_SCRIPTS` | 8 | 1 to 32. Number of scripts. |
+| `APISERVICE_STORAGE_POLL_MS` | 100 | 10 to 10000. Readiness check period for replay. |
+| `APISERVICE_STORAGE_BUSY_RETRY_MS` | 100 | 10 to 1000. Delay before sending again a step answered `busy`. |
+| `APISERVICE_STORAGE_BUSY_TIMEOUT_MS` | 3000 | 0 to 30000. How long a step is retried while answered `busy`, from its first send. 0 turns retrying off. |

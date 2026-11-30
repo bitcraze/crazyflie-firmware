@@ -18,8 +18,11 @@ In scope, matching `bitcraze.api` version 0.0 on the deck:
 - the requests `GET`, `SET` and `CMD`, where a `CMD` has zero or one
   argument value,
 - the responses `OK`, `VALUE` and `ERROR`,
-- the value types `null`, `bool`, `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `u64`,
-  `i64`, `string` and `bytes`, with values that fit in one frame,
+- values of any type that fit in one frame. The codec checks the framing
+  of a value, its `type` and `len` bytes and that it fits, not its type or
+  its data: it forwards them, and the deck answers an API error, such as
+  `unsupported_value_type` or `invalid_value`, for a value it does not
+  take,
 - one request outstanding at a time,
 - recognizing unsolicited frames from the deck, such as `NOTIFY`, and passing
   them to the unsolicited handler, or dropping them when none is set, see
@@ -112,11 +115,14 @@ Bodies:
 
 - `value` is `type:u8`, `len:u8`, `data[len]`. Multi-byte integers are
   little-endian.
-- The value types in scope and their type codes: `null` 0x00, `bool` 0x01, `u8` 0x10,
-  `i8` 0x11, `u16` 0x12, `i16` 0x13, `u32` 0x14, `i32` 0x15, `u64` 0x16,
-  `i64` 0x17, `string` 0x20 and `bytes` 0x21.
+- The value types this firmware names and their type codes: `null` 0x00,
+  `bool` 0x01, `u8` 0x10, `i8` 0x11, `u16` 0x12, `i16` 0x13, `u32` 0x14,
+  `i32` 0x15, `u64` 0x16, `i64` 0x17, `string` 0x20 and `bytes` 0x21. A
+  later protocol version may add more. The codec does not interpret the
+  type: a value of any type is forwarded as it is.
 - A `string` is UTF-8 without a NUL terminator, `len` bytes, and has no
-  embedded NUL byte. A `bytes` value is `len` opaque bytes.
+  embedded NUL byte. A `bytes` value is `len` opaque bytes. The deck checks
+  these rules, not the codec.
 - `path` is ASCII, `path_len` bytes, not NUL-terminated.
 - A `CMD` with no bytes after the path has no argument. A `CMD` followed by
   the value `00 00` has a `null` argument. These are different requests: the
@@ -291,7 +297,7 @@ classDiagram
         syslink2_apiservice_value_t value
         bool has_argument
     }
-    note for syslink2_apiservice_request_t "SYSLINK2_APISERVICE_PATH_MAX_LEN = 76"
+    note for syslink2_apiservice_request_t "SYSLINK2_APISERVICE_PATH_MAX_LEN = 82"
 
     class syslink2_apiservice_queue_entry_t {
         syslink2_apiservice_request_t request
@@ -400,12 +406,15 @@ response fits in one frame:
 - `SYSLINK2_APISERVICE_VALUE_MAX_LEN` is 81, the longest value that fits in a
   `VALUE` frame: 2 header bytes, `type` and `len` before the data. `len` is
   the number of valid bytes in `data`.
-- `SYSLINK2_APISERVICE_PATH_MAX_LEN` is 76, the longest path of a `SET`
-  with a 4-byte value. A request with a longer path cannot be built. `path`
-  is ASCII, `path_len` bytes, not NUL-terminated.
+- `SYSLINK2_APISERVICE_PATH_MAX_LEN` is 82, `SYSLINK2_APISERVICE_FRAME_MAX_LEN`
+  minus 3: the longest path of a `GET`, or of a `CMD` without an argument,
+  which have 3 header bytes, `kind`, `request_id` and `path_len`, before
+  the path. A request with a longer path cannot be built. `path` is ASCII,
+  `path_len` bytes, not NUL-terminated.
 - A `SET` frame, and a `CMD` frame with an argument, has 2 header bytes,
   `path_len`, the path, `type`, `len` and the data, so the path and the value
-  together are limited to 80 bytes. The arrays alone do not ensure that, so
+  together are limited to 80 bytes: a path of at most 80 bytes with a
+  `null` value, 76 with a 4-byte value. The arrays alone do not ensure that, so
   the [Request checks](#request-checks) check it for each request. A longer
   `string` or `bytes` value can be read with `GET` or returned by a `CMD`,
   but not written with `SET` or passed as a `CMD` argument.
@@ -415,8 +424,9 @@ response fits in one frame:
 - `syslink2_apiservice_response_t.value` and `value_valid` are valid only when
   `kind` is `VALUE`, and `error_code` and `detail` only when `kind` is
   `ERROR`. `value_valid` is false when the value fails the value checks in
-  [syslink2_apiservice_codec](#syslink2_apiservice_codec). `value` must then not be
-  used.
+  [syslink2_apiservice_codec](#syslink2_apiservice_codec), that is when it does
+  not fit `value`, which a frame of at most 85 bytes cannot hold. `value`
+  must then not be used.
 - `syslink2_apiservice_frame_class_t` is the class of a received frame, see
   [Frame classes](#frame-classes).
 - `syslink2_apiservice_submit_result_t` is what `syslink2_apiservice_submit`
@@ -1159,8 +1169,8 @@ entry:
   `on_complete_raw(outcome, user_request_id, NULL, 0)`.
 
 - `_PROTOCOL_ERROR` has no raw response, also when the deck did answer. The
-  answer did not fit the operation, or its value failed the value checks,
-  so it cannot be encoded again.
+  answer did not fit the operation, or its value did not fit `value`, so it
+  cannot be encoded again.
 - The raw response is built on the stack of the API Service task and is valid
   only during the call.
 
@@ -1191,7 +1201,8 @@ hold:
 - `path_len` is from 1 to `SYSLINK2_APISERVICE_PATH_MAX_LEN`.
 - Every byte of `path` is printable ASCII, 0x20..0x7e.
 - For `SET`, and for `CMD` with `has_argument` true, `value` passes the value
-  checks below, and the frame fits in `SYSLINK2_APISERVICE_FRAME_MAX_LEN`:
+  checks below, which check its length only, and the frame fits in
+  `SYSLINK2_APISERVICE_FRAME_MAX_LEN`:
   5 + `path_len` + `value.len` is at most 85. For `GET`, and for `CMD` with
   `has_argument` false, `value` is not read.
 
@@ -1204,6 +1215,13 @@ The checks protect the encoders: a `path_len` over
 array, and a `SET` or `CMD` frame that does not fit would be written past the end
 of `syslink2_apiservice_frame_t`. Every check fails only because of a bug
 in the user.
+
+The checks do not look at the type or the data of the value. A value of a
+type the codec does not name, such as 0x22, a `bool` that is not 0x00 or
+0x01, a `string` with a NUL byte, or a `len` that does not match a
+fixed-size type are all forwarded: the deck answers the API error, such as
+`unsupported_value_type` or `invalid_value`, which reaches the user as an
+`ERROR` answer, rather than the request being refused as invalid here.
 
 ### Raw requests
 
@@ -1234,7 +1252,7 @@ be used.
 
 The length checks protect the copy into the fixed arrays of
 `syslink2_apiservice_request_t`. Everything else, such as a `path_len` of 0,
-non-printable path bytes or a value type out of scope, is left to the
+or non-printable path bytes, is left to the
 [Request checks](#request-checks), which
 `syslink2_apiservice_submit_raw` runs after decoding.
 
@@ -1254,8 +1272,8 @@ decoded response:
   `request_id`, not the deck request ID that `response->request_id` holds.
 - The encoding does not lose information compared with the received frame.
   The frame passed the checks in [Received frames](#received-frames), the
-  value passed the value checks, and the longest detail that fits in a frame
-  fits in `detail`.
+  value fits `value`, and the longest detail that fits in a frame fits in
+  `detail`.
 
 ### Received frames
 
@@ -1279,19 +1297,14 @@ the value checks and sets `value_valid`.
 
 The value checks, used both for the value of a received `VALUE` and for the
 value of a `SET` request or the argument of a `CMD` request in [Request checks](#request-checks), in one
-internal function:
+internal function, check the length only: `len` is at most
+`SYSLINK2_APISERVICE_VALUE_MAX_LEN`, so that the value fits `value`. They do
+not look at the type or the data: a value of any type, with any data, is
+forwarded as it is. A `VALUE` frame of at most 85 bytes always passes.
 
-- the type is in scope, see [Frame layout](#frame-layout),
-- `len` matches the type: 0 for `null`, 1 for `bool`, `u8` and `i8`, 2 for `u16` and
-  `i16`, 4 for `u32` and `i32`, 8 for `u64` and `i64`, and from 0 to
-  `SYSLINK2_APISERVICE_VALUE_MAX_LEN` for `string` and `bytes`,
-- a `bool` is 0x00 or 0x01,
-- a `string` has no 0x00 byte.
-
-When all checks pass, `value_valid` is true and the type, length and data
+When the check passes, `value_valid` is true and the type, length and data
 are copied into `value`. Otherwise `value_valid` is false and `value` is
-not filled in. A type out of scope, such as a future `f32`, has no known
-length and is not copied.
+not filled in.
 
 ## syslink2_apiservice_channel
 
@@ -1466,14 +1479,13 @@ Severity rates the effect on the user after mitigation:
 
 - **Failure mode**: the matching answer has a kind that does not fit the
   operation, such as `OK` to a `GET` or `VALUE` to a `SET`, or it is a
-  `VALUE` whose value fails the value checks, such as a type out of scope,
-  a `bool` that is not 0x00 or 0x01, or a `string` with a NUL byte.
-- **Cause**: the deck does not follow the protocol, or uses a value type
-  out of scope for the path.
+  `VALUE` whose value does not fit `syslink2_apiservice_value_t`. A value
+  of a type the codec does not name is not a failure: it is forwarded.
+- **Cause**: the deck does not follow the protocol.
 - **Effect if unmitigated**: the user gets a wrong result, or a value that
   does not fit in `syslink2_apiservice_value_t`.
-- **Mitigation**: `syslink2_apiservice_codec` sets `value_valid` false for a bad
-  value. `syslink2_apiservice_request_handling` checks the kind against the
+- **Mitigation**: `syslink2_apiservice_codec` sets `value_valid` false for a
+  value that does not fit. `syslink2_apiservice_request_handling` checks the kind against the
   operation and checks `value_valid`, and completes the request.
 - **Severity after mitigation**: Low.
 - **Outcome**: `SYSLINK2_APISERVICE_OUTCOME_PROTOCOL_ERROR`.
@@ -1584,9 +1596,10 @@ Severity rates the effect on the user after mitigation:
 - **Failure mode**: the user submits a request that fails the
   [Request checks](#request-checks), such as a `path_len` over
   `SYSLINK2_APISERVICE_PATH_MAX_LEN`, an unknown `operation`, a `SET` value
-  or `CMD` argument with a type out of scope or a `len` that does not match
-  the type, or a `SET` or `CMD` whose path and value together do not fit in
-  one frame. Or the
+  or `CMD` argument with a `len` over `SYSLINK2_APISERVICE_VALUE_MAX_LEN`,
+  or a `SET` or `CMD` whose path and value together do not fit in one
+  frame. A value the deck will not take is not an invalid request: it is
+  forwarded and the deck answers the API error. Or the
   user submits a raw request that cannot be decoded, see
   [Raw requests](#raw-requests). Or the user passes a NULL callback.
 - **Cause**: a bug in the user, or for a raw request, bad bytes from

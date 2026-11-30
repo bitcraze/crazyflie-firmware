@@ -10,61 +10,16 @@
 /* kind, request_id, path_len, value type and value len. */
 #define VALUE_REQUEST_HEADER_LEN 5u
 
-static bool is_variable_length_type(uint8_t type) {
-  return type == SYSLINK2_APISERVICE_TYPE_STRING ||
-         type == SYSLINK2_APISERVICE_TYPE_BYTES;
-}
-
-/**
- * The length a fixed-length value of type must have, or 0 when the type is
- * not a fixed-length type in scope.
- */
-static uint8_t fixed_value_len_for_type(uint8_t type) {
-  switch (type) {
-    case SYSLINK2_APISERVICE_TYPE_BOOL:
-    case SYSLINK2_APISERVICE_TYPE_U8:
-    case SYSLINK2_APISERVICE_TYPE_I8:
-      return 1u;
-    case SYSLINK2_APISERVICE_TYPE_U16:
-    case SYSLINK2_APISERVICE_TYPE_I16:
-      return 2u;
-    case SYSLINK2_APISERVICE_TYPE_U32:
-    case SYSLINK2_APISERVICE_TYPE_I32:
-      return 4u;
-    case SYSLINK2_APISERVICE_TYPE_U64:
-    case SYSLINK2_APISERVICE_TYPE_I64:
-      return 8u;
-    default:
-      return 0u;
-  }
-}
-
 /**
  * The value checks, shared by SET requests, CMD arguments and received VALUE
- * frames.
+ * frames. They check that the value fits value.data, nothing else: the type
+ * and the data are forwarded as they are, so the endpoint answers an API
+ * error, such as unsupported_value_type or invalid_value, for a value it
+ * does not take, and a value of a type this codec does not know reaches the
+ * user.
  */
-static bool value_checks(uint8_t type, uint8_t len, const uint8_t *data) {
-  if (type == SYSLINK2_APISERVICE_TYPE_NULL) {
-    return len == 0u;
-  }
-  if (is_variable_length_type(type)) {
-    if (len > SYSLINK2_APISERVICE_VALUE_MAX_LEN) {
-      return false;
-    }
-    if (type == SYSLINK2_APISERVICE_TYPE_STRING &&
-        memchr(data, 0, len) != NULL) {
-      return false;
-    }
-    return true;
-  }
-  const uint8_t expected = fixed_value_len_for_type(type);
-  if (expected == 0u || len != expected) {
-    return false;
-  }
-  if (type == SYSLINK2_APISERVICE_TYPE_BOOL && data[0] > 1u) {
-    return false;
-  }
-  return true;
+static bool value_checks(uint8_t len) {
+  return len <= SYSLINK2_APISERVICE_VALUE_MAX_LEN;
 }
 
 static bool is_request_kind(uint8_t kind) {
@@ -94,8 +49,7 @@ bool syslink2_apiservice_codec_request_valid(
   if (request->operation == SYSLINK2_APISERVICE_KIND_SET ||
       (request->operation == SYSLINK2_APISERVICE_KIND_CMD &&
        request->has_argument)) {
-    if (!value_checks(request->value.type, request->value.len,
-                      request->value.data)) {
+    if (!value_checks(request->value.len)) {
       return false;
     }
     if ((uint16_t)VALUE_REQUEST_HEADER_LEN + request->path_len + request->value.len >
@@ -236,7 +190,7 @@ static bool decode_value(const syslink2_apiservice_frame_t *frame,
     return false;
   }
   const uint8_t *data = &frame->data[HEADER_LEN + VALUE_HEADER_LEN];
-  response->value_valid = value_checks(type, len, data);
+  response->value_valid = value_checks(len);
   if (response->value_valid) {
     response->value.type = type;
     response->value.len = len;

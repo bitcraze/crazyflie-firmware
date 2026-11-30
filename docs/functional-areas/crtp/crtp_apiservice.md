@@ -43,6 +43,10 @@ not ready until it is up.
 Before the freeze, every request on channels 0 and 2, and `GET_STATUS`,
 answers `EAGAIN`. Clients should retry shortly.
 
+The Crazyflie itself serves the endpoint `cf:stm32`, registered before the
+decks. It holds [API storage](../apiservice-storage.md): scripts of requests
+kept in the persistent storage and sent to an endpoint each time it comes up.
+
 ## Channel 0: catalog
 
 ```text
@@ -266,7 +270,7 @@ never blocks responses, and a later loss is reported in a later event.
 | `EPROTO`     | 71  | 2        | The endpoint answered with something that is not a response to this request. |
 | `ENOTCONN`   | 128 | 2        | Endpoint not ready. |
 | `ECONNRESET` | 104 | 2        | The session to the endpoint ended after the request was sent. |
-| `ETIMEDOUT`  | 116 | 2        | The endpoint did not answer in time. Camera Deck: 500 ms after the request left its queue. |
+| `ETIMEDOUT`  | 116 | 2        | The endpoint did not answer in time. Camera Deck: 1000 ms after the request left its queue. |
 | `EIO`        | 5   | 2        | The link refused to send the request. |
 | any other    | —   | 2        | Forwarded from the endpoint's provider. |
 
@@ -277,8 +281,8 @@ never blocks responses, and a later loss is reported in a later event.
   requests dropped by `RESET`, and packets lost on the radio.
 - No deadline in the Crazyflie bridge. A request stays in its slot until its
   endpoint completes it. Each endpoint's link is responsible for its own
-  timeouts; the Camera Deck fails a request after 500 ms without an answer, and
-  at once when its session is lost.
+  timeouts; the Camera Deck fails a request without an answer 1000 ms after
+  taking it from its queue, and at once when its session is lost.
 - No retries in the bridge.
 - Order: requests are submitted in arrival order. Responses can come back in
   any order. Notifications from one endpoint arrive in the order it sent them,
@@ -295,6 +299,6 @@ never blocks responses, and a later loss is reported in a later event.
 | Kconfig                    | Default | Meaning |
 |----------------------------|---------|---------|
 | `CRTP_APISERVICE`             | y       | Build the bridge. With no endpoint registered it serves an empty catalog. |
-| `CRTP_APISERVICE_SLOTS`       | 4       | 1 to 16. Reported as `max_in_flight`. |
-| `CRTP_APISERVICE_MAX_MESSAGE` | 256     | 64 to 1024. Reported as `max_message`. |
+| `CRTP_APISERVICE_SLOTS`       | 4       | 1 to 16. Reported as `max_in_flight`. With the Camera Deck, at most 5, or 4 with [API storage](../apiservice-storage.md): the requests its link holds. |
+| `CRTP_APISERVICE_MAX_MESSAGE` | 256     | 64 to 1024, at least 256 with [API storage](../apiservice-storage.md). Reported as `max_message`. |
 | `CRTP_APISERVICE_NOTIFY_BUFFER` | 512   | 0 to 4096 bytes for notifications waiting to be sent, 3 bytes per message plus its length. 0 turns forwarding off. |

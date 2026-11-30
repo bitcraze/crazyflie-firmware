@@ -294,6 +294,45 @@ void testReadyLostIsConnectionResetThenNotConnected(void) {
   TEST_ASSERT_EQUAL_UINT8(7, b.buffer[1]);
 }
 
+void testValueTheLinkDoesNotInterpretReachesTheDeck(void) {
+  // A bool of 2: the deck, not the link, answers invalid_value.
+  runtime_ready = true;
+  step();
+  const uint8_t set_q[] = {0x02, 9, 1, 'q', 0x01, 1, 2};
+  originator_t o;
+  originator_init(&o, set_q, sizeof(set_q));
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(ep, &o.request, o.buffer, sizeof(set_q)));
+  step();
+  step();
+  TEST_ASSERT_EQUAL_UINT(1, sends);
+  TEST_ASSERT_EQUAL_UINT(sizeof(set_q), sent.len);
+  TEST_ASSERT_EQUAL_MEMORY(&set_q[2], &sent.data[2], sizeof(set_q) - 2);
+  const uint8_t error[] = {0x82, 0, 5, 0};
+  deck_answer(error, sizeof(error));
+  step();
+  TEST_ASSERT_EQUAL(0, o.status);
+  const uint8_t expected[] = {0x82, 9, 5, 0};
+  TEST_ASSERT_EQUAL_UINT(sizeof(expected), o.length);
+  TEST_ASSERT_EQUAL_MEMORY(expected, o.buffer, sizeof(expected));
+}
+
+void testValueOfATypeTheLinkDoesNotKnowReachesTheOriginator(void) {
+  runtime_ready = true;
+  step();
+  originator_t o;
+  originator_init(&o, get_q, sizeof(get_q));
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(ep, &o.request, o.buffer, sizeof(get_q)));
+  step();
+  step();
+  const uint8_t value[] = {0x81, 0, 0x22, 4, 1, 2, 3, 4};
+  deck_answer(value, sizeof(value));
+  step();
+  TEST_ASSERT_EQUAL(0, o.status);
+  const uint8_t expected[] = {0x81, 7, 0x22, 4, 1, 2, 3, 4};
+  TEST_ASSERT_EQUAL_UINT(sizeof(expected), o.length);
+  TEST_ASSERT_EQUAL_MEMORY(expected, o.buffer, sizeof(expected));
+}
+
 void testOutOfScopeRequestIsInvalid(void) {
   runtime_ready = true;
   step();

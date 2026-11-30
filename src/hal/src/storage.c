@@ -50,9 +50,8 @@
 
 // Low level memory access
 
-// ToDo: Shall we handle partition elsewhere?
-#define KVE_PARTITION_START (1024)
-#define KVE_PARTITION_LENGTH (7*1024)
+#define KVE_PARTITION_START EEPROM_KVE_PARTITION_START
+#define KVE_PARTITION_LENGTH EEPROM_KVE_PARTITION_LENGTH
 
 #define DEFAULT_DEFRAG_ON_STARTUP true
 
@@ -63,6 +62,7 @@
 #endif
 
 static SemaphoreHandle_t storageMutex;
+static volatile uint32_t formatCount;
 
 static size_t readEeprom(size_t address, void* data, size_t length)
 {
@@ -225,6 +225,7 @@ bool storageReformat() {
 
   kveFormat(&kve);
   bool pass = kveCheck(&kve);
+  formatCount++;
 
   xSemaphoreGive(storageMutex);
 
@@ -257,6 +258,11 @@ void storagePrintStats()
 }
 
 static bool storageStats;
+
+uint32_t storageFormatCount(void)
+{
+  return formatCount;
+}
 
 static void printStats(void)
 {
