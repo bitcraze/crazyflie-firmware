@@ -144,6 +144,16 @@ void paramSetFloat(paramVarId_t varid, float valuef);
  */
 bool paramPersistentStoreByVarId(paramVarId_t varid);
 
+/** Check that every stored persistent parameter may be cleared
+ *
+ * Asks the validating setter (with NULL) of each persistent parameter that has
+ * a stored value. To be used before an operation that erases all stored
+ * values, such as a storage reformat.
+ *
+ * @return true if no validating setter refuses its stored value to be cleared
+ */
+bool paramPersistentClearAllAllowed(void);
+
 /**
  * @brief Initialize the parameter subsystem
  */

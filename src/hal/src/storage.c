@@ -282,6 +282,16 @@ static void doReformat(void)
   }
 }
 
+// A reformat clears the stored value of every persistent parameter: refuse it
+// if one of them refuses to be cleared (validating setter).
+static bool reformatSetter(const void *newValue)
+{
+  if (*(const uint8_t *)newValue == 0) {
+    return true;
+  }
+  return paramPersistentClearAllAllowed();
+}
+
 PARAM_GROUP_START(system)
 
 /**
@@ -292,6 +302,6 @@ PARAM_ADD_WITH_CALLBACK(PARAM_UINT8, storageStats, &storageStats, printStats)
 /**
  * @brief Set to nonzero to re-format the storage. Warning: all data will be lost!
  */
-PARAM_ADD_WITH_CALLBACK(PARAM_UINT8, storageReformat, &reformatValue, doReformat)
+PARAM_ADD_WITH_SETTER_AND_CALLBACK(PARAM_UINT8, storageReformat, &reformatValue, reformatSetter, doReformat)
 
 PARAM_GROUP_STOP(system)

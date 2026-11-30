@@ -761,6 +761,26 @@ bool paramPersistentStoreByVarId(paramVarId_t varid)
   return storageStore(key, params[varid.index].address, paramGetLen(varid.index));
 }
 
+bool paramPersistentClearAllAllowed(void)
+{
+  for (int index = 0; index < paramsLen; index++) {
+    if ((params[index].type & PARAM_GROUP) || !params[index].setter || !paramIsPersistent(index)) {
+      continue;
+    }
+
+    char key[KEY_LEN] = {0};
+    generateStorageKey(index, key);
+    uint8_t value[8];
+    const bool isValueStored = (storageFetch(key, &value, paramGetLen(index)) > 0);
+
+    if (isValueStored && !paramSetterAccepts(index, NULL)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 void paramPersistentStore(CRTPPacket *p)
 {
   uint16_t id;

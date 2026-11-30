@@ -1076,3 +1076,52 @@ void testStorageInitBypassesSetter(void) {
   TEST_ASSERT_EQUAL_INT(0, setterCalls);
   TEST_ASSERT_EQUAL_UINT8(1, mySetterParam);
 }
+
+void testPersistentClearAllAllowedWhenSetterRefusesButNothingStored(void) {
+  // Fixture
+  setterAccepts = false;
+  fetchMockBufferLength = 0;
+  fetchMockExpectedKey = "prm/myGroup.mySetterParam";
+  storageFetch_StubWithCallback(storageFetchMockFunc);
+
+  // Test
+  bool result = paramPersistentClearAllAllowed();
+
+  // Assert
+  TEST_ASSERT_TRUE(result);
+  TEST_ASSERT_EQUAL_INT(0, setterCalls);
+}
+
+void testPersistentClearAllRefusedWhenSetterRefusesStoredValue(void) {
+  // Fixture
+  setterAccepts = false;
+  int32_t storedValue = 1;
+  fetchMockBuffer = &storedValue;
+  fetchMockBufferLength = 1;
+  fetchMockExpectedKey = "prm/myGroup.mySetterParam";
+  storageFetch_StubWithCallback(storageFetchMockFunc);
+
+  // Test
+  bool result = paramPersistentClearAllAllowed();
+
+  // Assert
+  TEST_ASSERT_FALSE(result);
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+  TEST_ASSERT_TRUE(setterGotNull);
+}
+
+void testPersistentClearAllAllowedWhenSetterAcceptsStoredValue(void) {
+  // Fixture
+  int32_t storedValue = 1;
+  fetchMockBuffer = &storedValue;
+  fetchMockBufferLength = 1;
+  fetchMockExpectedKey = "prm/myGroup.mySetterParam";
+  storageFetch_StubWithCallback(storageFetchMockFunc);
+
+  // Test
+  bool result = paramPersistentClearAllAllowed();
+
+  // Assert
+  TEST_ASSERT_TRUE(result);
+  TEST_ASSERT_EQUAL_INT(1, setterCalls);
+}
