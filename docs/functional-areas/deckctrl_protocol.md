@@ -151,20 +151,166 @@ void myDeckInit(DeckInfo *info) {
 }
 ```
 
-### ROM Partition formats (address 0x0020)
+### ROM partitions (address 0x0020)
 
-The space is split in partitions with the following format:
+The 2016 bytes at 0x0020 hold the deck's partition table. Partitions are extra data attached to the deck,
+each identified by its type. The table format is generic, so new partition types can be added for new uses
+without affecting the existing ones.
 
-| Offset |         Size |   Field | Description                                      |
-|--------|--------------|---------|--------------------------------------------------|
-| 0x00   |           2  |  Length | Partition full size, 0x0000 if no more partition |
-| 0x02   |           4  |    Type | Partition type                                   |
-| 0x06   | *Length* - 6 |    Data | Partition data                                   |
+The partition types defined so far describe how the Crazyflie can manage the deck without deck-specific code:
 
-At offset *length* the next partition is starting. A length of 0x0000 denote the end of the partition table.
-A length between 1 and 5 included is invalid.
+- the **platform** (`PLAT`): how to power the deck, update its firmware and start it;
+- the **links** (`LINK`): where the deck firmware exposes a communication link, and with which protocol.
 
-There are no partition type defined yet. This mechanism is designed to allow for future expansion.
+The table is written once, during production, and never changes afterwards. It is a ROM table, not a
+storage area: the Crazyflie trusts its shape and does not try to recover from a malformed table.
+
+All multi-byte integers in the partition table are little-endian. This includes the `Length` field.
+The magic number of the deck information block is not affected and stays as documented above.
+
+#### Table layout
+
+The table is a sequence of partitions, one after the other, terminated by a length of 0x0000:
+
+| Offset          |            Size | Field  | Description                                                     |
+|-----------------|-----------------|--------|-----------------------------------------------------------------|
+| 0x00            |               2 | Length | Size of the whole partition, header and CRC included. 0x0000 ends the table |
+| 0x02            |               4 | Type   | Partition type, a four-character code                           |
+| 0x06            | *Length* - 10   | Data   | Partition data, starting with a format byte                     |
+| *Length* - 4    |               4 | CRC    | CRC-32 of `Length`, `Type` and `Data`                           |
+
+The next partition starts at offset *Length*. A length between 1 and 9 included is invalid.
+
+- **Type** is four ASCII characters stored in order and compared byte by byte, for example `PLAT` is
+  stored as `50 4C 41 54`. Codes made only of lowercase letters are reserved for experiments and will
+  never be used by Bitcraze.
+- **CRC** is the standard CRC-32 (IEEE 802.3, as computed by zlib's `crc32()`: polynomial 0x04C11DB7
+  reflected, initial value 0xFFFFFFFF, final XOR 0xFFFFFFFF), stored little-endian.
+- **Format**: the first byte of every partition's data is a format number. A format only grows: fields can
+  be appended at the end of the data, and a reader ignores bytes after the fields it knows. A layout change
+  that is not an append uses a new format number.
+
+#### Reading the table
+
+The Crazyflie reads the table as follows:
+
+1. Starting at 0x0020, read `Length`. If it is 0x0000, the table ends.
+2. If `Length` is between 1 and 9, or the partition would end past the 2016-byte area, the table is
+   malformed: reading stops and an error is printed on the console. Partitions read before are kept.
+3. Check the CRC. If it does not match, the partition is ignored with an error on the console, and reading
+   continues with the next partition.
+4. Hand the partition (length, type, data) to the subsystem handling its type. Unknown types are skipped
+   silently. A subsystem that does not know the partition's format ignores it with a warning on the console.
+
+A deck with no partitions has an empty table: `00 00`. Such a deck, or a deck without a DeckCtrl partition
+area, is handled only by its deck driver, matched by VID/PID.
+
+Each partition is used on its own: a corrupted `LINK` does not prevent the platform from starting, and the
+other way around. A deck has at most one `PLAT` partition, and zero or more `LINK` partitions.
+
+#### Platform partition (`PLAT`)
+
+The platform partition names the platform of the deck and maps the platform's pins to DeckCtrl GPIOs.
+A platform is a deck design and its behaviour: how the deck's CPU is wired, how to bring it to each state
+(off, firmware update, firmware running), and what the deck firmware must do at runtime. It is usually named
+after the CPU, with a number for each wiring (for example `QCC-1`). The Crazyflie handles it with a platform
+driver matched by name. Each platform defines its pin roles and options in its own specification.
+
+| Field         | Encoding                         | Description                                                   |
+|---------------|----------------------------------|---------------------------------------------------------------|
+| format        | u8 = 1                           | Layout version of this partition                              |
+| platform_id   | u8 length, then that many ASCII characters | Platform name, 1 to 15 characters, not null-terminated |
+| pin_count     | u8                               | Number of pin entries                                         |
+| pins          | *pin_count* × 6 bytes            | Pin entries, see below                                        |
+| options_len   | u8                               | Length of the platform options, 0 if none                     |
+| options       | *options_len* bytes              | Platform options, defined by the platform's specification     |
+
+Each pin entry:
+
+| Field | Encoding | Description |
+|-------|----------|-------------|
+| role  | 4 ASCII characters | Role of the pin, a four-character code defined by the platform (for example `PWR `, padded with spaces) |
+| gpio  | u8       | GPIO number, as used in the GPIO registers of this deck's DeckCtrl (bit number at 0x1000) |
+| flags | u8       | Bit 0: the signal is active low on this board. Other bits are reserved and must be 0 |
+
+The GPIO number only has meaning for the DeckCtrl on the same deck: it is the number the Crazyflie uses when
+talking to that DeckCtrl. A DeckCtrl firmware must never change the numbering of its own GPIOs.
+
+The platform driver checks the pins against its role list: each required role is mapped exactly once, no
+role is unknown and no GPIO is used twice. Otherwise the platform is not started and an error is printed on
+the console.
+
+How each pin is driven (push-pull, or pulled and released), the timing, the update method and the DeckCtrl
+features the platform relies on are part of the platform's specification and are implemented in the
+platform driver. They are not described in the partition.
+
+#### Link partition (`LINK`)
+
+A link partition tells the Crazyflie where the deck firmware exposes a link, and which protocol runs on it.
+The Crazyflie opens it once the deck firmware is started.
+
+| Field         | Encoding | Description                                                     |
+|---------------|----------|-----------------------------------------------------------------|
+| format        | u8 = 1   | Layout version of this partition                                |
+| protocol      | u8       | Link protocol. `0x01`: Syslink2. Other values are reserved      |
+| port          | u8       | Where the link is, see below                                    |
+| port settings | depends on the port | See below                                            |
+
+| Port   | Meaning                                   | Port settings |
+|--------|-------------------------------------------|---------------|
+| `0x00` | The port provided by the platform         | Depends on the port the platform provides. For a UART: `baud` (u32) |
+| `0x01` | Deck connector UART1                      | `baud` (u32): bit rate, 8N1, no flow control |
+| `0x02` | Deck connector UART2                      | `baud` (u32): bit rate, 8N1, no flow control |
+| `0x03` | Deck connector I2C bus                    | `address` (u8): 7-bit I2C address of the deck firmware |
+
+Other port values are reserved. A link with an unknown protocol or port is ignored with a warning on the
+console. Port `0x00` requires a platform partition whose platform provides a port: for example the `QCC-1`
+platform selects which UART the deck firmware uses, and reports it when it starts the firmware.
+
+The link version, the MTU and the available services are negotiated by the link protocol itself and are not
+stored in the partition.
+
+I2C addresses for links on the deck I2C bus are allocated by Bitcraze, one address per product. They must not
+collide with the DeckCtrl addresses (0x41 to 0x4F) or with other decks.
+
+#### Platforms
+
+| Platform   | Roles                                                    | Provides a port | Options |
+|------------|----------------------------------------------------------|-----------------|---------|
+| `QCC-1`    | `PWR ` deck power, `EN  ` QCC enable/reset, `BOOT` QCC boot mode select, `USEL` UART selection read by the deck firmware at boot | Yes, UART1 or UART2 | None |
+
+#### Example: QCC-1 deck
+
+This example shows the partition table of a deck using the `QCC-1` platform, here the pin mapping of the
+WiFi Camera Deck, with Syslink2 at 1 Mbaud on the UART selected by the platform. It illustrates the encoding
+and is not the reference for any product. The table is 62 bytes:
+
+```
+0x0020  PLAT, 43 bytes
+2B 00              length = 43
+50 4C 41 54        type = "PLAT"
+01                 format = 1
+05 51 43 43 2D 31  platform_id = "QCC-1"
+04                 pin_count = 4
+50 57 52 20 0C 00  "PWR " -> GPIO 12
+45 4E 20 20 02 00  "EN  " -> GPIO 2
+42 4F 4F 54 07 00  "BOOT" -> GPIO 7
+55 53 45 4C 00 00  "USEL" -> GPIO 0
+00                 options_len = 0
+6E F8 21 09        CRC = 0x0921F86E
+
+0x004B  LINK, 17 bytes
+11 00              length = 17
+4C 49 4E 4B        type = "LINK"
+01                 format = 1
+01                 protocol = Syslink2
+00                 port = provided by the platform
+40 42 0F 00        baud = 1000000
+FC 5D 06 B8        CRC = 0xB8065DFC
+
+0x005C  end of table
+00 00
+```
 
 ### GPIO control
 
