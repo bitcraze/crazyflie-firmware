@@ -182,7 +182,7 @@ static void populate_status_from_live(bccam_uart_service_status_t *status) {
   status->tx_flushes = observation.tx_flushes;
   status->last_error = observation.last_error;
   status->apiservice_probe_done = observation.apiservice_probe_done ? 1u : 0u;
-  status->apiservice_schema_count = observation.apiservice_schema_module_count;
+  status->apiservice_contract_count = observation.apiservice_contract_count;
 }
 
 static void store_service_status_cache(
@@ -367,6 +367,8 @@ static const char *apiservice_probe_phase_name(
       return "WAITING_FOR_RESPONSE";
     case BCCAM_UART_APISERVICE_PROBE_DONE:
       return "DONE";
+    case BCCAM_UART_APISERVICE_PROBE_REFUSED:
+      return "REFUSED";
   }
 
   return "UNKNOWN";
@@ -685,6 +687,8 @@ static const char *startup_phase_message(void) {
       return "startup stopped after sending the API Service request, before a valid response was received.";
     case BCCAM_UART_APISERVICE_PROBE_DONE:
       return "startup completed.";
+    case BCCAM_UART_APISERVICE_PROBE_REFUSED:
+      return "startup stopped because the API Service contracts of the camera deck cannot be used by this Crazyflie firmware.";
   }
 
   return "startup stopped in an unknown state.";
@@ -734,18 +738,18 @@ static void log_apiservice_probe_progress(void) {
   observe_firmware_client(&observation);
 
   if (!apiservice_probe_logged && observation.apiservice_probe_done) {
-    const uint8_t module_count = observation.apiservice_schema_module_count;
+    const uint8_t contract_count = observation.apiservice_contract_count;
 
-    DEBUG_PRINT("UART API Service schema modules: %u\n", module_count);
-    for (uint8_t i = 0; i < module_count; i++) {
-      const bccam_uart_apiservice_schema_module_t *module =
-        bccam_firmware_uart_client_apiservice_schema_module(&firmware_client, i);
-      if (module != NULL) {
-        DEBUG_PRINT("UART API Service schema %s: %s %u.%u\n",
-                    module->namespace,
-                    module->contract_id,
-                    module->major,
-                    module->minor);
+    DEBUG_PRINT("UART API Service contracts: %u\n", contract_count);
+    for (uint8_t i = 0; i < contract_count; i++) {
+      const bccam_uart_apiservice_contract_t *contract =
+        bccam_firmware_uart_client_apiservice_contract(&firmware_client, i);
+      if (contract != NULL) {
+        DEBUG_PRINT("UART API Service contract %s: %u.%u flags 0x%02x\n",
+                    contract->namespace,
+                    contract->major,
+                    contract->minor,
+                    contract->flags);
       }
     }
     apiservice_probe_logged = true;
@@ -992,6 +996,34 @@ static void report_firmware_startup_recovery(const char *phase_message) {
   }
 }
 
+/** Say why the probe refused the deck's contracts, if it did. */
+static void report_apiservice_refusal(void) {
+  bccam_firmware_uart_client_observation_t observation;
+  observe_firmware_client(&observation);
+  switch (observation.apiservice_refusal) {
+    case BCCAM_UART_APISERVICE_REFUSAL_TOO_MANY_CONTRACTS:
+      DEBUG_PRINT("bcCam UART: the deck declares %u API Service contracts, this Crazyflie firmware holds at most %u.\n",
+                  observation.apiservice_contracts_declared,
+                  BCCAM_UART_APISERVICE_MAX_CONTRACTS);
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_NAMESPACE_TOO_LONG:
+      DEBUG_PRINT("bcCam UART: API Service contract %u has a namespace longer than the %u bytes this Crazyflie firmware holds.\n",
+                  observation.apiservice_contract_count,
+                  BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN);
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_MALFORMED:
+      DEBUG_PRINT("bcCam UART: the deck's list of API Service contracts is malformed (at entry %u).\n",
+                  observation.apiservice_contract_count);
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER:
+      DEBUG_PRINT("bcCam UART: the deck cannot list its API Service contracts (meta.schema_module); update the camera deck firmware.\n");
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_NONE:
+    default:
+      break;
+  }
+}
+
 static void report_firmware_startup_incompatible(const char *phase_message) {
 #if defined(UNIT_TEST) || defined(UNIT_TEST_MODE)
   test_incompatible_report_count++;
@@ -1000,6 +1032,7 @@ static void report_firmware_startup_incompatible(const char *phase_message) {
   if (phase_message != NULL) {
     DEBUG_PRINT("bcCam UART: %s\n", phase_message);
   }
+  report_apiservice_refusal();
   report_advertised_services();
 }
 

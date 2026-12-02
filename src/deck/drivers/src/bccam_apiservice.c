@@ -56,10 +56,13 @@ static pending_t pending[BCCAM_APISERVICE_PENDING];
 static bool is_ready(const ApiserviceEndpoint *endpoint);
 static int submit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *request,
                   const uint8_t *message, size_t length);
+static bool namespace_flags(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
+                            size_t length, uint8_t *flags);
 
 static const ApiserviceEndpointOps ops = {
   .isReady = is_ready,
   .submit = submit,
+  .namespaceFlags = namespace_flags,
 };
 
 static ApiserviceEndpoint endpoint = {
@@ -137,6 +140,13 @@ static void on_complete_raw(syslink2_apiservice_outcome_t outcome,
 static bool is_ready(const ApiserviceEndpoint *ep) {
   (void)ep;
   return syslink2_apiservice_is_ready();
+}
+
+/** From the contracts the runtime's probe read; unknown while not ready. */
+static bool namespace_flags(const ApiserviceEndpoint *ep, const uint8_t *ns,
+                            size_t length, uint8_t *flags) {
+  (void)ep;
+  return syslink2_apiservice_namespace_flags(ns, length, flags);
 }
 
 static int submit(const ApiserviceEndpoint *ep, ApiserviceRequest *request,

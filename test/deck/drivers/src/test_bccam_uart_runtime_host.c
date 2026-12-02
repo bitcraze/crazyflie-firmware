@@ -318,13 +318,13 @@ void testEmptyIncomingApiserviceUnitIsMalformedAndRxCreditIsReplenished(void) {
   TEST_ASSERT_EQUAL_UINT8(1, frame.payload[3]);
 }
 
-/** Verify the completed one-shot probe does not invite unconsumed traffic. */
+/** Verify the completed probe does not invite unconsumed traffic. */
 void testSuccessfulOneShotApiserviceProbeKeepsReceiveCreditClosed(void) {
   bccam_uart_runtime_t runtime;
   writer_t writer = { .succeed = true };
   uint8_t raw[BCCAM_UART_FRAME_MAX_ENCODED_SIZE];
   size_t raw_len = 0;
-  const uint8_t response[] = { 0x81, 0x00, 0x21, 0x01, 0x00 };
+  const uint8_t response[] = { 0x81, 0x00, 0x10, 0x01, 0x00 };  /* No contracts. */
 
   bccam_uart_runtime_init(&runtime);
   runtime.link.state = BCCAM_UART_LINK_ACTIVE;
@@ -530,12 +530,8 @@ void testCorruptActiveUartPacketEntersLinkFault(void) {
 
 #define MAILBOX_HANDLE 0x55u
 
-/** A runtime whose API Service probe has just been answered. */
-static void probe_done_runtime(bccam_uart_runtime_t *runtime) {
-  uint8_t raw[BCCAM_UART_FRAME_MAX_ENCODED_SIZE];
-  size_t raw_len = 0;
-  const uint8_t response[] = { 0x81, 0x00, 0x21, 0x01, 0x00 };
-
+/** A runtime whose API Service probe has sent its count request. */
+static void probing_runtime(bccam_uart_runtime_t *runtime) {
   bccam_uart_runtime_init(runtime);
   runtime->link.state = BCCAM_UART_LINK_ACTIVE;
   runtime->link.active_link_version = 1;
@@ -554,6 +550,15 @@ static void probe_done_runtime(bccam_uart_runtime_t *runtime) {
   runtime->apiservice_id = MAILBOX_HANDLE;
   runtime->apiservice_rx_credit_opened = true;
   runtime->apiservice_request_sent = true;
+}
+
+/** A runtime whose API Service probe has just been answered: no contracts. */
+static void probe_done_runtime(bccam_uart_runtime_t *runtime) {
+  uint8_t raw[BCCAM_UART_FRAME_MAX_ENCODED_SIZE];
+  size_t raw_len = 0;
+  const uint8_t response[] = { 0x81, 0x00, 0x10, 0x01, 0x00 };
+
+  probing_runtime(runtime);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_frame_encode_version(1, MAILBOX_HANDLE, response,
                                     sizeof(response), raw, sizeof(raw),
@@ -810,4 +815,353 @@ void testMailboxClosedStaysNotReadyUntilNewSession(void) {
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_runtime_on_firmware_boot(&runtime));
   TEST_ASSERT_FALSE(runtime.apiservice_mailbox.closed);
+}
+
+/* ---- Contracts read by the probe ---- */
+
+static void feed_and_step(bccam_uart_runtime_t *runtime,
+                          const uint8_t *payload, uint16_t len) {
+  feed_apiservice_frame(runtime, payload, len);
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_step_apiservice_probe(runtime));
+}
+
+/**
+ * After an answer that is not the last: the slot is given back, and the next
+ * request goes out once the deck grants transmit credit. It is returned.
+ */
+static void expect_next_request(bccam_uart_runtime_t *runtime,
+                                bccam_uart_frame_t *request) {
+  writer_t writer = { .succeed = true };
+  bccam_uart_frame_t frame;
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_probe_done(runtime));
+  TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_CREDIT_UPDATE,
+    flush_operation(runtime, &writer, &frame));
+  TEST_ASSERT_EQUAL_UINT8(MAILBOX_HANDLE, frame.payload[2]);
+  TEST_ASSERT_EQUAL_UINT8(1, frame.payload[3]);
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_TARGET_TX_CREDIT,
+    bccam_uart_runtime_apiservice_probe_phase(runtime));
+  feed_apiservice_credit(runtime, 1);
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_step_apiservice_probe(runtime));
+  writer.length = 0;
+  flush(runtime, &writer);
+  decode(&writer, request);
+  TEST_ASSERT_EQUAL_UINT8(MAILBOX_HANDLE, request->service);
+}
+
+static void expect_entry_request(const bccam_uart_frame_t *request, uint8_t index) {
+  const uint8_t expected[] = {
+    0x03, (uint8_t)(index + 1u), 18,
+    'm','e','t','a','.','s','c','h','e','m','a','_','m','o','d','u','l','e',
+    0x10, 0x01, index
+  };
+  TEST_ASSERT_EQUAL_UINT16(sizeof(expected), request->payload_len);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, request->payload, sizeof(expected));
+}
+
+/** Answer the count request with count, then read the request for entry 0. */
+static void answer_count(bccam_uart_runtime_t *runtime, uint8_t count) {
+  const uint8_t answer[] = { 0x81, 0x00, 0x10, 0x01, count };
+  bccam_uart_frame_t request;
+  feed_and_step(runtime, answer, sizeof(answer));
+  expect_next_request(runtime, &request);
+  expect_entry_request(&request, 0);
+}
+
+static const uint8_t wifi_entry[] = {
+  0x81, 0x01, 0x21, 22,
+  4, 'w','i','f','i',
+  13, 'b','i','t','c','r','a','z','e','.','w','i','f','i',
+  0, 1, 0x01
+};
+
+static void expect_refused(bccam_uart_runtime_t *runtime,
+                           bccam_uart_apiservice_refusal_t refusal) {
+  writer_t writer = { .succeed = true };
+  TEST_ASSERT_EQUAL_INT(refusal, bccam_uart_runtime_apiservice_refusal(runtime));
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_probe_done(runtime));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_APISERVICE_PROBE_REFUSED,
+    bccam_uart_runtime_apiservice_probe_phase(runtime));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_FIRMWARE_STARTUP_INCOMPATIBLE,
+    bccam_uart_runtime_firmware_startup_result(runtime));
+  /* Nothing more is asked, and the API Service never becomes ready. */
+  feed_apiservice_credit(runtime, 1);
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_step_apiservice_probe(runtime));
+  writer.length = 0;
+  flush(runtime, &writer);
+  TEST_ASSERT_EQUAL_size_t(0, writer.length);
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_step_apiservice_mailbox(runtime));
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_ready(runtime));
+}
+
+void testProbeAsksForTheContractCountFirst(void) {
+  bccam_uart_runtime_t runtime;
+  writer_t writer = { .succeed = true };
+  bccam_uart_frame_t request;
+  probing_runtime(&runtime);
+  runtime.apiservice_request_sent = false;
+  feed_apiservice_credit(&runtime, 1);
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_step_apiservice_probe(&runtime));
+  flush(&runtime, &writer);
+  decode(&writer, &request);
+  const uint8_t expected[] = {
+    0x01, 0x00, 24,
+    'm','e','t','a','.','s','c','h','e','m','a','_','m','o','d','u','l','e',
+    '_','c','o','u','n','t'
+  };
+  TEST_ASSERT_EQUAL_UINT8(MAILBOX_HANDLE, request.service);
+  TEST_ASSERT_EQUAL_UINT16(sizeof(expected), request.payload_len);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, request.payload, sizeof(expected));
+}
+
+void testProbeReadsEveryContractBeforeReady(void) {
+  bccam_uart_runtime_t runtime;
+  bccam_uart_frame_t request;
+  uint8_t flags = 0xff;
+  const uint8_t camera_entry[] = {
+    0x81, 0x02, 0x21, 26,
+    6, 'c','a','m','e','r','a',
+    15, 'b','i','t','c','r','a','z','e','.','c','a','m','e','r','a',
+    1, 2, 0x00
+  };
+  probing_runtime(&runtime);
+  answer_count(&runtime, 2);
+
+  feed_and_step(&runtime, wifi_entry, sizeof(wifi_entry));
+  expect_next_request(&runtime, &request);
+  expect_entry_request(&request, 1);
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_step_apiservice_mailbox(&runtime));
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_ready(&runtime));
+
+  feed_and_step(&runtime, camera_entry, sizeof(camera_entry));
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_probe_done(&runtime));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_FIRMWARE_STARTUP_READY,
+    bccam_uart_runtime_firmware_startup_result(&runtime));
+  TEST_ASSERT_EQUAL_UINT8(2, bccam_uart_runtime_apiservice_contract_count(&runtime));
+  TEST_ASSERT_EQUAL_UINT8(2, bccam_uart_runtime_apiservice_contracts_declared(&runtime));
+  const bccam_uart_apiservice_contract_t *wifi =
+    bccam_uart_runtime_apiservice_contract(&runtime, 0);
+  TEST_ASSERT_NOT_NULL(wifi);
+  TEST_ASSERT_EQUAL_STRING("wifi", wifi->namespace);
+  TEST_ASSERT_EQUAL_UINT8(0, wifi->major);
+  TEST_ASSERT_EQUAL_UINT8(1, wifi->minor);
+  TEST_ASSERT_EQUAL_HEX8(0x01, wifi->flags);
+  const bccam_uart_apiservice_contract_t *camera =
+    bccam_uart_runtime_apiservice_contract(&runtime, 1);
+  TEST_ASSERT_EQUAL_STRING("camera", camera->namespace);
+  TEST_ASSERT_EQUAL_UINT8(1, camera->major);
+  TEST_ASSERT_EQUAL_UINT8(2, camera->minor);
+  TEST_ASSERT_NULL(bccam_uart_runtime_apiservice_contract(&runtime, 2));
+
+  /* The map is only known once ready is published. */
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_namespace_flags(
+    &runtime, (const uint8_t *)"wifi", 4, &flags));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_step_apiservice_mailbox(&runtime));
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_ready(&runtime));
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_namespace_flags(
+    &runtime, (const uint8_t *)"wifi", 4, &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x01, flags);
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_namespace_flags(
+    &runtime, (const uint8_t *)"camera", 6, &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x00, flags);
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_namespace_flags(
+    &runtime, (const uint8_t *)"wif", 3, &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x00, flags);
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_namespace_flags(
+    &runtime, (const uint8_t *)"stream", 6, &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x00, flags);
+
+  /* A new session forgets the map until it is read again. */
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
+    bccam_uart_runtime_on_firmware_boot(&runtime));
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_namespace_flags(
+    &runtime, (const uint8_t *)"wifi", 4, &flags));
+  TEST_ASSERT_EQUAL_UINT8(0, bccam_uart_runtime_apiservice_contract_count(&runtime));
+}
+
+void testProbeWithoutContractsIsReadyWithEmptyMap(void) {
+  bccam_uart_runtime_t runtime;
+  uint8_t flags = 0xff;
+  probe_done_runtime(&runtime);
+  TEST_ASSERT_EQUAL_UINT8(0, bccam_uart_runtime_apiservice_contract_count(&runtime));
+  bccam_uart_runtime_step_apiservice_mailbox(&runtime);
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_namespace_flags(
+    &runtime, (const uint8_t *)"wifi", 4, &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x00, flags);
+}
+
+void testProbeRefusesMoreContractsThanItHolds(void) {
+  bccam_uart_runtime_t runtime;
+  const uint8_t answer[] = {
+    0x81, 0x00, 0x10, 0x01, BCCAM_UART_APISERVICE_MAX_CONTRACTS + 1
+  };
+  probing_runtime(&runtime);
+  feed_and_step(&runtime, answer, sizeof(answer));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_TOO_MANY_CONTRACTS);
+  TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_APISERVICE_MAX_CONTRACTS + 1,
+    bccam_uart_runtime_apiservice_contracts_declared(&runtime));
+}
+
+void testProbeAcceptsAsManyContractsAsItHolds(void) {
+  bccam_uart_runtime_t runtime;
+  bccam_uart_frame_t request;
+  probing_runtime(&runtime);
+  answer_count(&runtime, BCCAM_UART_APISERVICE_MAX_CONTRACTS);
+  for (uint8_t i = 0; i < BCCAM_UART_APISERVICE_MAX_CONTRACTS; i++) {
+    uint8_t entry[] = { 0x81, (uint8_t)(i + 1u), 0x21, 8, 2, 'n', (uint8_t)('a' + i), 1, 'x', 1, 0, 0 };
+    feed_and_step(&runtime, entry, sizeof(entry));
+    if (i + 1u < BCCAM_UART_APISERVICE_MAX_CONTRACTS) {
+      expect_next_request(&runtime, &request);
+      expect_entry_request(&request, (uint8_t)(i + 1u));
+    }
+  }
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_probe_done(&runtime));
+  TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_APISERVICE_MAX_CONTRACTS,
+    bccam_uart_runtime_apiservice_contract_count(&runtime));
+}
+
+void testProbeRefusesErrorAnswerToTheCount(void) {
+  bccam_uart_runtime_t runtime;
+  /* Firmware without meta.schema_module_count: unknown_path. */
+  const uint8_t answer[] = { 0x82, 0x00, 0x03, 0x00 };
+  probing_runtime(&runtime);
+  feed_and_step(&runtime, answer, sizeof(answer));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER);
+}
+
+void testProbeRefusesErrorAnswerToAnEntry(void) {
+  bccam_uart_runtime_t runtime;
+  const uint8_t answer[] = { 0x82, 0x01, 0x05, 0x02, 'n', 'o' };
+  probing_runtime(&runtime);
+  answer_count(&runtime, 1);
+  feed_and_step(&runtime, answer, sizeof(answer));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER);
+}
+
+void testProbeRefusesCountOfWrongType(void) {
+  bccam_uart_runtime_t runtime;
+  /* The old meta.schema_modules table answer. */
+  const uint8_t answer[] = { 0x81, 0x00, 0x21, 0x01, 0x00 };
+  probing_runtime(&runtime);
+  feed_and_step(&runtime, answer, sizeof(answer));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+}
+
+void testProbeRefusesTooLongNamespace(void) {
+  bccam_uart_runtime_t runtime;
+  uint8_t entry[4 + 1 + (BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 1) + 2 + 3];
+  size_t at = 0;
+  entry[at++] = 0x81;
+  entry[at++] = 0x01;
+  entry[at++] = 0x21;
+  entry[at++] = (uint8_t)(sizeof(entry) - 4u);
+  entry[at++] = BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 1;
+  memset(&entry[at], 'n', BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 1);
+  at += BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 1;
+  entry[at++] = 1;
+  entry[at++] = 'x';
+  entry[at++] = 0;
+  entry[at++] = 1;
+  entry[at++] = 0;
+  TEST_ASSERT_EQUAL_size_t(sizeof(entry), at);
+  probing_runtime(&runtime);
+  answer_count(&runtime, 1);
+  feed_and_step(&runtime, entry, sizeof(entry));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_NAMESPACE_TOO_LONG);
+}
+
+void testProbeAcceptsLongestNamespace(void) {
+  bccam_uart_runtime_t runtime;
+  uint8_t entry[4 + 1 + BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 2 + 3];
+  size_t at = 0;
+  entry[at++] = 0x81;
+  entry[at++] = 0x01;
+  entry[at++] = 0x21;
+  entry[at++] = (uint8_t)(sizeof(entry) - 4u);
+  entry[at++] = BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN;
+  memset(&entry[at], 'n', BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN);
+  at += BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN;
+  entry[at++] = 1;
+  entry[at++] = 'x';
+  entry[at++] = 0;
+  entry[at++] = 1;
+  entry[at++] = 0;
+  probing_runtime(&runtime);
+  answer_count(&runtime, 1);
+  feed_and_step(&runtime, entry, sizeof(entry));
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_probe_done(&runtime));
+  TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN,
+    strlen(bccam_uart_runtime_apiservice_contract(&runtime, 0)->namespace));
+}
+
+void testProbeRefusesMalformedEntry(void) {
+  bccam_uart_runtime_t runtime;
+  /* The ID length runs past the entry. */
+  const uint8_t entry[] = { 0x81, 0x01, 0x21, 8, 2, 'n', 's', 5, 'x', 0, 1, 0 };
+  probing_runtime(&runtime);
+  answer_count(&runtime, 1);
+  feed_and_step(&runtime, entry, sizeof(entry));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+}
+
+void testProbeRefusesEntryWithoutFlags(void) {
+  bccam_uart_runtime_t runtime;
+  /* An entry as in the old table, without the flags byte. */
+  const uint8_t entry[] = { 0x81, 0x01, 0x21, 7, 2, 'n', 's', 1, 'x', 0, 1 };
+  probing_runtime(&runtime);
+  answer_count(&runtime, 1);
+  feed_and_step(&runtime, entry, sizeof(entry));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+}
+
+void testProbeRefusesNamespaceDeclaredTwice(void) {
+  bccam_uart_runtime_t runtime;
+  bccam_uart_frame_t request;
+  uint8_t again[sizeof(wifi_entry)];
+  memcpy(again, wifi_entry, sizeof(again));
+  again[1] = 0x02;
+  probing_runtime(&runtime);
+  answer_count(&runtime, 2);
+  feed_and_step(&runtime, wifi_entry, sizeof(wifi_entry));
+  expect_next_request(&runtime, &request);
+  feed_and_step(&runtime, again, sizeof(again));
+  expect_refused(&runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+}
+
+void testProbeIgnoresUnflaggedReservedBitsButKeepsThem(void) {
+  bccam_uart_runtime_t runtime;
+  uint8_t entry[sizeof(wifi_entry)];
+  memcpy(entry, wifi_entry, sizeof(entry));
+  entry[sizeof(entry) - 1u] = 0xfe;
+  probing_runtime(&runtime);
+  answer_count(&runtime, 1);
+  feed_and_step(&runtime, entry, sizeof(entry));
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_probe_done(&runtime));
+  TEST_ASSERT_EQUAL_HEX8(0xfe, bccam_uart_runtime_apiservice_contract(&runtime, 0)->flags);
+}
+
+void testProbeDropsAnswerToAnotherRequest(void) {
+  bccam_uart_runtime_t runtime;
+  writer_t writer = { .succeed = true };
+  bccam_uart_frame_t frame;
+  const uint8_t stale[] = { 0x81, 0x05, 0x10, 0x01, 0x02 };
+  probing_runtime(&runtime);
+  feed_and_step(&runtime, stale, sizeof(stale));
+  TEST_ASSERT_EQUAL_UINT16(1, bccam_uart_runtime_get_apiservice_malformed_count(&runtime));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_APISERVICE_REFUSAL_NONE,
+    bccam_uart_runtime_apiservice_refusal(&runtime));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_RESPONSE,
+    bccam_uart_runtime_apiservice_probe_phase(&runtime));
+  /* Its slot is given back; the count answer still counts. */
+  TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_CREDIT_UPDATE,
+    flush_operation(&runtime, &writer, &frame));
+  const uint8_t answer[] = { 0x81, 0x00, 0x10, 0x01, 0x00 };
+  feed_and_step(&runtime, answer, sizeof(answer));
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_probe_done(&runtime));
 }

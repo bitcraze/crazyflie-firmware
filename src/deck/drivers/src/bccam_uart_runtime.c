@@ -16,14 +16,21 @@
 
 #define APISERVICE_MAX_GRANTS_PENDING 127u
 
-#define APISERVICE_SCHEMA_REQUEST_ID 0u
+/*
+ * The probe reads the deck's contracts: GET meta.schema_module_count with
+ * request ID 0, then CMD meta.schema_module <u8 i> with request ID i + 1, one
+ * request at a time.
+ */
+static const char apiservice_count_path[] = "meta.schema_module_count";
+static const char apiservice_entry_path[] = "meta.schema_module";
 
-static const char apiservice_schema_modules_path[] = "meta.schema_modules";
-static const uint8_t apiservice_schema_modules_request[] = {
-  SYSLINK2_APISERVICE_KIND_GET, APISERVICE_SCHEMA_REQUEST_ID,
-  sizeof(apiservice_schema_modules_path) - 1u,
-  'm','e','t','a','.','s','c','h','e','m','a','_','m','o','d','u','l','e','s'
-};
+/** Bytes of an entry around its strings: ns_len, id_len, major, minor, flags. */
+#define APISERVICE_ENTRY_FIXED_BYTES 5u
+/** Longest probe request: kind, request ID, path_len, path, and a u8 TLV. */
+#define APISERVICE_PROBE_REQUEST_MAX 32u
+_Static_assert(3u + sizeof(apiservice_count_path) - 1u <= APISERVICE_PROBE_REQUEST_MAX &&
+               3u + sizeof(apiservice_entry_path) - 1u + 3u <= APISERVICE_PROBE_REQUEST_MAX,
+               "the probe requests must fit their buffer");
 
 static void set_last_error(bccam_uart_runtime_t *runtime, int result) {
   if (runtime != NULL && result != BCCAM_UART_OK) {
@@ -60,9 +67,11 @@ static void clear_apiservice_state(bccam_uart_runtime_t *runtime) {
   runtime->apiservice_probe_done = false;
   runtime->apiservice_rx_release_pending = false;
   runtime->apiservice_rx_malformed = 0u;
-  runtime->apiservice_schema_module_count = 0u;
-  memset(runtime->apiservice_schema_modules, 0,
-         sizeof(runtime->apiservice_schema_modules));
+  runtime->apiservice_contract_count_known = false;
+  runtime->apiservice_contracts_declared = 0u;
+  runtime->apiservice_contract_count = 0u;
+  runtime->apiservice_refusal = BCCAM_UART_APISERVICE_REFUSAL_NONE;
+  memset(runtime->apiservice_contracts, 0, sizeof(runtime->apiservice_contracts));
 }
 
 static void reset_runtime_session(bccam_uart_runtime_t *runtime) {
@@ -90,70 +99,128 @@ static bool contains_nul(const uint8_t *data, uint8_t len) {
   return false;
 }
 
-static bool parse_schema_module_table(bccam_uart_runtime_t *runtime,
-                                      const uint8_t *table,
-                                      uint8_t table_len) {
-  if (runtime == NULL || table == NULL || table_len < 1u) {
-    return false;
+/** Build the next probe request. @return its length. */
+static uint16_t build_probe_request(const bccam_uart_runtime_t *runtime,
+                                    uint8_t *out) {
+  uint16_t at = 0u;
+  if (!runtime->apiservice_contract_count_known) {
+    const uint8_t path_len = sizeof(apiservice_count_path) - 1u;
+    out[at++] = SYSLINK2_APISERVICE_KIND_GET;
+    out[at++] = 0u;
+    out[at++] = path_len;
+    memcpy(&out[at], apiservice_count_path, path_len);
+    return (uint16_t)(at + path_len);
   }
-  uint8_t offset = 0u;
-  const uint8_t count = table[offset++];
-  if (count > BCCAM_UART_APISERVICE_MAX_SCHEMA_MODULES) {
-    return false;
-  }
-  memset(runtime->apiservice_schema_modules, 0,
-         sizeof(runtime->apiservice_schema_modules));
-  for (uint8_t i = 0u; i < count; i++) {
-    bccam_uart_apiservice_schema_module_t *module =
-      &runtime->apiservice_schema_modules[i];
-    if (offset >= table_len) {
-      return false;
-    }
-    const uint8_t namespace_len = table[offset++];
-    if (namespace_len == 0u ||
-        namespace_len >= BCCAM_UART_APISERVICE_SCHEMA_NAMESPACE_MAX_LEN ||
-        (uint16_t)offset + namespace_len > table_len ||
-        contains_nul(&table[offset], namespace_len)) {
-      return false;
-    }
-    memcpy(module->namespace, &table[offset], namespace_len);
-    offset = (uint8_t)(offset + namespace_len);
-    if (offset >= table_len) {
-      return false;
-    }
-    const uint8_t contract_len = table[offset++];
-    if (contract_len == 0u ||
-        contract_len >= BCCAM_UART_APISERVICE_SCHEMA_CONTRACT_ID_MAX_LEN ||
-        (uint16_t)offset + contract_len > table_len ||
-        contains_nul(&table[offset], contract_len)) {
-      return false;
-    }
-    memcpy(module->contract_id, &table[offset], contract_len);
-    offset = (uint8_t)(offset + contract_len);
-    if ((uint16_t)offset + 2u > table_len) {
-      return false;
-    }
-    module->major = table[offset++];
-    module->minor = table[offset++];
-  }
-  if (offset != table_len) {
-    return false;
-  }
-  runtime->apiservice_schema_module_count = count;
-  return true;
+  const uint8_t path_len = sizeof(apiservice_entry_path) - 1u;
+  out[at++] = SYSLINK2_APISERVICE_KIND_CMD;
+  out[at++] = (uint8_t)(runtime->apiservice_contract_count + 1u);
+  out[at++] = path_len;
+  memcpy(&out[at], apiservice_entry_path, path_len);
+  at = (uint16_t)(at + path_len);
+  out[at++] = SYSLINK2_APISERVICE_TYPE_U8;
+  out[at++] = 1u;
+  out[at++] = runtime->apiservice_contract_count;
+  return at;
 }
 
-static bool handle_schema_response(bccam_uart_runtime_t *runtime,
-                                   const uint8_t *payload,
-                                   uint16_t payload_len) {
-  if (runtime == NULL || payload == NULL || payload_len < 4u ||
-      payload[0] != SYSLINK2_APISERVICE_KIND_VALUE ||
-      payload[1] != APISERVICE_SCHEMA_REQUEST_ID ||
-      payload[2] != SYSLINK2_APISERVICE_TYPE_BYTES ||
-      payload_len != (uint16_t)(4u + payload[3])) {
-    return false;
+static uint8_t probe_request_id(const bccam_uart_runtime_t *runtime) {
+  return runtime->apiservice_contract_count_known ?
+    (uint8_t)(runtime->apiservice_contract_count + 1u) : 0u;
+}
+
+typedef enum {
+  /** Not an answer to the request in flight: dropped, the probe waits on. */
+  PROBE_ANSWER_UNEXPECTED = 0,
+  /** Read: the probe asks for the next entry. */
+  PROBE_ANSWER_NEXT,
+  /** The last entry, or a count of 0, was read. */
+  PROBE_ANSWER_DONE,
+  /** The deck is refused, see apiservice_refusal. */
+  PROBE_ANSWER_REFUSED,
+} probe_answer_t;
+
+static probe_answer_t refuse(bccam_uart_runtime_t *runtime,
+                             bccam_uart_apiservice_refusal_t refusal) {
+  runtime->apiservice_refusal = refusal;
+  return PROBE_ANSWER_REFUSED;
+}
+
+static probe_answer_t contract_read(bccam_uart_runtime_t *runtime) {
+  return runtime->apiservice_contract_count >= runtime->apiservice_contracts_declared ?
+    PROBE_ANSWER_DONE : PROBE_ANSWER_NEXT;
+}
+
+/** data[0..len): [ns_len, ns, id_len, id, major, minor, flags]. */
+static probe_answer_t parse_contract_entry(bccam_uart_runtime_t *runtime,
+                                           const uint8_t *data, uint8_t len) {
+  if (len < APISERVICE_ENTRY_FIXED_BYTES) {
+    return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
   }
-  return parse_schema_module_table(runtime, &payload[4], payload[3]);
+  const uint8_t ns_len = data[0];
+  if ((uint16_t)1u + ns_len + 1u > len) {
+    return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+  }
+  const uint8_t id_len = data[1u + ns_len];
+  if (ns_len == 0u || id_len == 0u ||
+      (uint16_t)ns_len + id_len + APISERVICE_ENTRY_FIXED_BYTES != len ||
+      contains_nul(&data[1], ns_len) ||
+      contains_nul(&data[2u + ns_len], id_len)) {
+    return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+  }
+  if (ns_len > BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN) {
+    return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_NAMESPACE_TOO_LONG);
+  }
+  for (uint8_t i = 0u; i < runtime->apiservice_contract_count; i++) {
+    const bccam_uart_apiservice_contract_t *other = &runtime->apiservice_contracts[i];
+    if (other->namespace_len == ns_len &&
+        memcmp(other->namespace, &data[1], ns_len) == 0) {
+      return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+    }
+  }
+  bccam_uart_apiservice_contract_t *contract =
+    &runtime->apiservice_contracts[runtime->apiservice_contract_count];
+  memset(contract, 0, sizeof(*contract));
+  memcpy(contract->namespace, &data[1], ns_len);
+  contract->namespace_len = ns_len;
+  const uint8_t *version = &data[2u + ns_len + id_len];
+  contract->major = version[0];
+  contract->minor = version[1];
+  contract->flags = version[2];
+  runtime->apiservice_contract_count++;
+  return contract_read(runtime);
+}
+
+static probe_answer_t handle_probe_answer(bccam_uart_runtime_t *runtime,
+                                          const uint8_t *payload,
+                                          uint16_t payload_len) {
+  if (payload_len < 2u || payload[1] != probe_request_id(runtime)) {
+    return PROBE_ANSWER_UNEXPECTED;
+  }
+  if (payload[0] == SYSLINK2_APISERVICE_KIND_ERROR) {
+    return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER);
+  }
+  if (payload[0] != SYSLINK2_APISERVICE_KIND_VALUE) {
+    return PROBE_ANSWER_UNEXPECTED;
+  }
+  if (payload_len < 4u || payload_len != (uint16_t)(4u + payload[3])) {
+    return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+  }
+  const uint8_t *data = &payload[4];
+  if (!runtime->apiservice_contract_count_known) {
+    if (payload[2] != SYSLINK2_APISERVICE_TYPE_U8 || payload[3] != 1u) {
+      return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+    }
+    runtime->apiservice_contract_count_known = true;
+    runtime->apiservice_contracts_declared = data[0];
+    if (data[0] > BCCAM_UART_APISERVICE_MAX_CONTRACTS) {
+      return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_TOO_MANY_CONTRACTS);
+    }
+    return contract_read(runtime);
+  }
+  if (payload[2] != SYSLINK2_APISERVICE_TYPE_BYTES) {
+    return refuse(runtime, BCCAM_UART_APISERVICE_REFUSAL_MALFORMED);
+  }
+  return parse_contract_entry(runtime, data, payload[3]);
 }
 
 static void refresh_apiservice_binding(bccam_uart_runtime_t *runtime) {
@@ -461,7 +528,8 @@ int bccam_uart_runtime_step_apiservice_probe(bccam_uart_runtime_t *runtime) {
       return result;
     }
   }
-  if (runtime->apiservice_probe_done) {
+  if (runtime->apiservice_probe_done ||
+      runtime->apiservice_refusal != BCCAM_UART_APISERVICE_REFUSAL_NONE) {
     return BCCAM_UART_OK;
   }
   if (!runtime->apiservice_rx_credit_opened) {
@@ -480,9 +548,10 @@ int bccam_uart_runtime_step_apiservice_probe(bccam_uart_runtime_t *runtime) {
   if (!runtime->apiservice_request_sent &&
       bccam_uart_link_get_tx_credit(&runtime->link,
                                     runtime->apiservice_id) > 0u) {
+    uint8_t request[APISERVICE_PROBE_REQUEST_MAX];
+    const uint16_t request_len = build_probe_request(runtime, request);
     const int result = bccam_uart_link_send_normal(
-      &runtime->link, runtime->apiservice_id,
-      apiservice_schema_modules_request, sizeof(apiservice_schema_modules_request));
+      &runtime->link, runtime->apiservice_id, request, request_len);
     if (result == BCCAM_UART_OK) {
       runtime->apiservice_request_sent = true;
       return BCCAM_UART_OK;
@@ -506,11 +575,26 @@ int bccam_uart_runtime_step_apiservice_probe(bccam_uart_runtime_t *runtime) {
   if (!unit_present) {
     return BCCAM_UART_OK;
   }
-  if (runtime->apiservice_request_sent &&
-      handle_schema_response(runtime, payload, payload_len)) {
-    runtime->apiservice_probe_done = true;
-    runtime->apiservice_rx_release_pending = false;
-    return BCCAM_UART_OK;
+  if (runtime->apiservice_request_sent) {
+    switch (handle_probe_answer(runtime, payload, payload_len)) {
+      case PROBE_ANSWER_DONE:
+        /* The slot of the last answer goes to the API Service task, which
+         * grants its own receive credit once ready. */
+        runtime->apiservice_probe_done = true;
+        runtime->apiservice_rx_release_pending = false;
+        return BCCAM_UART_OK;
+      case PROBE_ANSWER_REFUSED:
+        /* Never ready: no more requests, nothing more to receive. */
+        runtime->apiservice_rx_release_pending = false;
+        return BCCAM_UART_OK;
+      case PROBE_ANSWER_NEXT:
+        runtime->apiservice_request_sent = false;
+        runtime->apiservice_rx_release_pending = true;
+        return release_apiservice_rx(runtime);
+      case PROBE_ANSWER_UNEXPECTED:
+      default:
+        break;
+    }
   }
   runtime->apiservice_rx_malformed++;
   runtime->apiservice_rx_release_pending = true;
@@ -606,6 +690,9 @@ bccam_uart_apiservice_probe_phase_t bccam_uart_runtime_apiservice_probe_phase(
   if (runtime->apiservice_probe_done) {
     return BCCAM_UART_APISERVICE_PROBE_DONE;
   }
+  if (runtime->apiservice_refusal != BCCAM_UART_APISERVICE_REFUSAL_NONE) {
+    return BCCAM_UART_APISERVICE_PROBE_REFUSED;
+  }
   if (!runtime->apiservice_rx_credit_opened) {
     return BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_LOCAL_RX_CREDIT;
   }
@@ -624,7 +711,8 @@ bccam_uart_firmware_startup_result_t bccam_uart_runtime_firmware_startup_result(
       !bccam_uart_link_catalog_complete(&runtime->link)) {
     return BCCAM_UART_FIRMWARE_STARTUP_WAITING;
   }
-  if (!runtime->apiservice_bound) {
+  if (!runtime->apiservice_bound ||
+      runtime->apiservice_refusal != BCCAM_UART_APISERVICE_REFUSAL_NONE) {
     return BCCAM_UART_FIRMWARE_STARTUP_INCOMPATIBLE;
   }
   return runtime->apiservice_probe_done ? BCCAM_UART_FIRMWARE_STARTUP_READY :
@@ -642,15 +730,26 @@ uint8_t bccam_uart_runtime_apiservice_rx_slots(const bccam_uart_runtime_t *runti
                                              runtime->apiservice_id);
 }
 
-uint8_t bccam_uart_runtime_apiservice_schema_module_count(
+uint8_t bccam_uart_runtime_apiservice_contract_count(
   const bccam_uart_runtime_t *runtime) {
-  return runtime == NULL ? 0u : runtime->apiservice_schema_module_count;
+  return runtime == NULL ? 0u : runtime->apiservice_contract_count;
 }
 
-const bccam_uart_apiservice_schema_module_t *bccam_uart_runtime_apiservice_schema_module(
+const bccam_uart_apiservice_contract_t *bccam_uart_runtime_apiservice_contract(
   const bccam_uart_runtime_t *runtime, uint8_t index) {
-  return runtime == NULL || index >= runtime->apiservice_schema_module_count ? NULL :
-    &runtime->apiservice_schema_modules[index];
+  return runtime == NULL || index >= runtime->apiservice_contract_count ? NULL :
+    &runtime->apiservice_contracts[index];
+}
+
+bccam_uart_apiservice_refusal_t bccam_uart_runtime_apiservice_refusal(
+  const bccam_uart_runtime_t *runtime) {
+  return runtime == NULL ? BCCAM_UART_APISERVICE_REFUSAL_NONE :
+    runtime->apiservice_refusal;
+}
+
+uint8_t bccam_uart_runtime_apiservice_contracts_declared(
+  const bccam_uart_runtime_t *runtime) {
+  return runtime == NULL ? 0u : runtime->apiservice_contracts_declared;
 }
 
 uint16_t bccam_uart_runtime_get_apiservice_malformed_count(
@@ -680,6 +779,32 @@ bool bccam_uart_runtime_apiservice_ready(bccam_uart_runtime_t *runtime) {
   mailbox->ready_lost_unobserved = false;
   APISERVICE_MAILBOX_UNLOCK();
   return ready;
+}
+
+bool bccam_uart_runtime_apiservice_namespace_flags(bccam_uart_runtime_t *runtime,
+                                                   const uint8_t *ns, size_t length,
+                                                   uint8_t *flags) {
+  if (runtime == NULL || flags == NULL || (ns == NULL && length > 0u)) {
+    return false;
+  }
+  /* The contracts only change while the mailbox is not ready: clearing them
+   * first publishes not ready, and the probe fills them before ready. */
+  bool known = false;
+  *flags = 0u;
+  APISERVICE_MAILBOX_LOCK();
+  if (runtime->apiservice_mailbox.ready) {
+    known = true;
+    for (uint8_t i = 0u; i < runtime->apiservice_contract_count; i++) {
+      const bccam_uart_apiservice_contract_t *contract = &runtime->apiservice_contracts[i];
+      if (contract->namespace_len == length &&
+          memcmp(contract->namespace, ns, length) == 0) {
+        *flags = contract->flags;
+        break;
+      }
+    }
+  }
+  APISERVICE_MAILBOX_UNLOCK();
+  return known;
 }
 
 void bccam_uart_runtime_grant_apiservice_rx_credit(bccam_uart_runtime_t *runtime) {

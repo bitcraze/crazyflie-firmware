@@ -40,7 +40,7 @@ typedef struct {
   uint16_t tx_flushes;
   int32_t last_error;
   uint8_t apiservice_probe_done;
-  uint8_t apiservice_schema_count;
+  uint8_t apiservice_contract_count;
 } bccam_uart_service_status_t;
 
 void bccam_uart_service_init(DeckInfo *deck_info);

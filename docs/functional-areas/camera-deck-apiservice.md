@@ -56,8 +56,8 @@ from the Crazyflie.
 - **Bound**: the API Service is bound when the catalog advertises a
   compatible `bitcraze.api` and the Crazyflie has taken its handle. This
   is Service Binding in the Common Link.
-- **Ready**: the API Service is bound and the probe has been answered
-  with `VALUE`. User requests are only transmitted while ready.
+- **Ready**: the API Service is bound and the probe has read every contract
+  of the deck. User requests are only transmitted while ready.
 - **Deck request ID**: the `request_id` on the wire between the Crazyflie
   and the deck. Owned by the API Service, which assigns it. Users never
   see it.
@@ -79,9 +79,16 @@ from the Crazyflie.
 - **Completion**: the one call that tells the user that a request has
   completed: `on_complete` for a request from
   `syslink2_apiservice_submit`, `on_complete_raw` for a raw request.
-- **Probe**: the `GET 0 meta.schema_modules` request the runtime sends on
-  the API Service before ready. The API Service only observes the
-  result.
+- **Probe**: the requests the runtime sends on the API Service before
+  ready, one at a time: `GET meta.schema_module_count` with request ID 0,
+  then `CMD meta.schema_module <i>` with request ID `i + 1` for each
+  contract. It keeps each contract's namespace and flags, which the router
+  needs to refuse untrusted writes to a trusted-write contract (see
+  [API Service](crtp/crtp_apiservice.md#trusted-links-and-protected-contracts)).
+  It refuses a deck that declares more than 8 contracts, a namespace longer
+  than 24 bytes, a malformed entry or a namespace twice, or that answers
+  `ERROR`: the deck firmware is then incompatible, and the console says why.
+  The API Service only observes the result.
 - **Lifecycle**: the states of something that is created and ends, and goes
   through them once, such as a request from `syslink2_apiservice_submit`
   to its completion.
@@ -631,7 +638,8 @@ the same runtime and link state. Requirements on the runtime:
 
 | Function | What it does |
 |---|---|
-| `bccam_uart_runtime_apiservice_ready() bool` | Returns true when the API Service is bound and the runtime's probe has been answered with `VALUE`. Turns false when the binding is lost. |
+| `bccam_uart_runtime_apiservice_ready() bool` | Returns true when the API Service is bound and the runtime's probe has read every contract. Turns false when the binding is lost. |
+| `bccam_uart_runtime_apiservice_namespace_flags() bool` | Gives the flags of the deck's contract at a namespace, 0 when there is none. Returns false while not ready, as the contracts are then not known. |
 | `bccam_uart_runtime_grant_apiservice_rx_credit() void` | Grants one receive credit to the deck. Does not fail temporarily, see [Credit](#credit). |
 | `bccam_uart_runtime_apiservice_tx_credit() uint8_t` | Returns the transmit credit. Returns 0 when the API Service is not bound. |
 | `bccam_uart_runtime_send_apiservice(const syslink2_apiservice_frame_t *frame) int` | Sends a frame on the API Service, using one transmit credit. Returns the result of `bccam_uart_link_send_normal`, a `bccam_uart_result_t` value: `BCCAM_UART_OK` when the frame was queued, otherwise a `BCCAM_UART_ERR_*` code and no credit is used. |
@@ -733,7 +741,7 @@ first decodes the raw request into a `syslink2_apiservice_request_t`, then does
 the same with its `on_complete_raw`. Neither blocks.
 The API Service is ready when the runtime reports
 `bccam_uart_runtime_apiservice_ready()`: the API Service is bound and the
-runtime's probe has been answered. `syslink2_apiservice` reads it through
+runtime's probe has read every contract. `syslink2_apiservice` reads it through
 `syslink2_apiservice_channel_runtime_ready()`. User requests are only sent while
 it is ready. `syslink2_apiservice` observes ready and not ready and tells
 the other units what to do, in a fixed order on each. The other units do
@@ -968,7 +976,8 @@ responses, and only responses, see [Frame classes](#frame-classes).
 - The deck request ID, `request_id`, is assigned here and is never shown
   to users. It is set to 1 on `syslink2_apiservice_request_handling_init` and is never
   reset, also not when ready is lost. It is incremented for each request
-  and wraps from 255 to 1, skipping 0. (0 is used by the ready probe.)
+  and wraps from 255 to 1, skipping 0. (The probe, which runs before ready,
+  uses 0 and up; all its answers have arrived before ready.)
 
 ### Functions
 
@@ -1317,6 +1326,9 @@ API Service message format.
 - `syslink2_apiservice_channel_runtime_ready` passes on
   `bccam_uart_runtime_apiservice_ready()` without acting on it.
 
+- `syslink2_apiservice_channel_namespace_flags` passes on
+  `bccam_uart_runtime_apiservice_namespace_flags()`, for the Camera Deck
+  endpoint's `namespaceFlags`. It may be called from any task.
 - On `syslink2_apiservice_channel_open`, it grants the first receive credit. The
   runtime's probe leaves receive credit at 0 when it is done.
 - It tells whether a frame can be sent, which hides the transmit credit.
@@ -1377,9 +1389,9 @@ sequenceDiagram
     participant C as Crazyflie<br/>bccam_uart_runtime and syslink2_apiservice_channel
     participant D as Camera deck<br/>API Service
 
-    Note over C,D: Runtime reports ready, the probe answer has been delivered
+    Note over C,D: Runtime reports ready, the last probe answer has been delivered
     Note left of C: transmit 0, receive 0
-    Note right of D: transmit 0, receive 0, RX slot busy until the probe response is accepted for TX
+    Note right of D: transmit 0, receive 0, RX slot busy until the last probe response is accepted for TX
 
     D->>C: CREDIT_UPDATE API Service, 1
     Note right of D: receive 1, RX slot free after the response was accepted for TX
@@ -1391,7 +1403,8 @@ sequenceDiagram
 ```
 
 - Steps 1 and 2 can come in either order.
-- The runtime does not grant receive credit again after the probe answer.
+- The runtime does not grant receive credit again after the last probe
+  answer. It does after each earlier one, to receive the next.
   `syslink2_apiservice_channel` grants it on `syslink2_apiservice_channel_open`, after
   `syslink2_apiservice` has seen ready.
 - After a timeout, the receive credit stays granted. Either the late answer

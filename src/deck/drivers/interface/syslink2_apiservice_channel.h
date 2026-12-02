@@ -7,6 +7,8 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "bccam_uart_runtime.h"
 #include "syslink2_apiservice_types.h"
@@ -16,6 +18,13 @@ void syslink2_apiservice_channel_init(bccam_uart_runtime_t *runtime);
 
 /** Pass on bccam_uart_runtime_apiservice_ready(). */
 bool syslink2_apiservice_channel_runtime_ready(void);
+
+/**
+ * Pass on bccam_uart_runtime_apiservice_namespace_flags(). Callable from any
+ * task.
+ */
+bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t length,
+                                                 uint8_t *flags);
 
 /** Grant the first receive credit. */
 void syslink2_apiservice_channel_open(void);

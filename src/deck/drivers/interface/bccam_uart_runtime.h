@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "bccam_uart_frame.h"
@@ -15,16 +16,36 @@ typedef bool (*bccam_uart_runtime_send_t)(void *context,
                                           const uint8_t *data,
                                           uint32_t length);
 
-#define BCCAM_UART_APISERVICE_MAX_SCHEMA_MODULES 4u
-#define BCCAM_UART_APISERVICE_SCHEMA_NAMESPACE_MAX_LEN 24u
-#define BCCAM_UART_APISERVICE_SCHEMA_CONTRACT_ID_MAX_LEN 48u
+/**
+ * The contracts of the deck's API Service, read by the probe with
+ * meta.schema_module_count and meta.schema_module. A deck that declares more,
+ * or a longer namespace, is refused as incompatible: the router needs the
+ * flags of every namespace.
+ */
+#define BCCAM_UART_APISERVICE_MAX_CONTRACTS 8u
+#define BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN 24u
 
+/** What the probe keeps of a contract: its namespace, version and flags. */
 typedef struct {
-  char namespace[BCCAM_UART_APISERVICE_SCHEMA_NAMESPACE_MAX_LEN];
-  char contract_id[BCCAM_UART_APISERVICE_SCHEMA_CONTRACT_ID_MAX_LEN];
+  char namespace[BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 1u];  ///< NUL-terminated.
+  uint8_t namespace_len;
   uint8_t major;
   uint8_t minor;
-} bccam_uart_apiservice_schema_module_t;
+  uint8_t flags;              ///< APISERVICE_CONTRACT_* bits as sent.
+} bccam_uart_apiservice_contract_t;
+
+/** Why the probe refused the deck. */
+typedef enum {
+  BCCAM_UART_APISERVICE_REFUSAL_NONE = 0,
+  /** More contracts than BCCAM_UART_APISERVICE_MAX_CONTRACTS. */
+  BCCAM_UART_APISERVICE_REFUSAL_TOO_MANY_CONTRACTS,
+  /** A namespace longer than BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN. */
+  BCCAM_UART_APISERVICE_REFUSAL_NAMESPACE_TOO_LONG,
+  /** A count or entry that is not as the protocol says, or a namespace twice. */
+  BCCAM_UART_APISERVICE_REFUSAL_MALFORMED,
+  /** The count or an entry was answered ERROR, as by firmware without them. */
+  BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER,
+} bccam_uart_apiservice_refusal_t;
 
 typedef enum {
   BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_LINK = 0,
@@ -33,6 +54,7 @@ typedef enum {
   BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_TARGET_TX_CREDIT,
   BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_RESPONSE,
   BCCAM_UART_APISERVICE_PROBE_DONE,
+  BCCAM_UART_APISERVICE_PROBE_REFUSED,
 } bccam_uart_apiservice_probe_phase_t;
 
 typedef enum {
@@ -50,7 +72,7 @@ typedef enum {
  * bccam_uart_runtime_stage_apiservice_rx().
  */
 typedef struct {
-  /** API Service bound and probe answered, as last published. */
+  /** API Service bound and every contract read, as last published. */
   bool ready;
   /** Ready went false and the API Service task has not yet seen it. */
   bool ready_lost_unobserved;
@@ -86,9 +108,19 @@ typedef struct bccam_uart_runtime_t {
   bool apiservice_probe_done;
   bool apiservice_rx_release_pending;
   uint16_t apiservice_rx_malformed;
-  uint8_t apiservice_schema_module_count;
-  bccam_uart_apiservice_schema_module_t
-    apiservice_schema_modules[BCCAM_UART_APISERVICE_MAX_SCHEMA_MODULES];
+  /** The probe sends the count request, then one entry request per contract. */
+  bool apiservice_contract_count_known;
+  /** The count the deck declared. */
+  uint8_t apiservice_contracts_declared;
+  /** Entries read, the next index to ask for. */
+  uint8_t apiservice_contract_count;
+  bccam_uart_apiservice_refusal_t apiservice_refusal;
+  /**
+   * Written by bcCamUartTask while the mailbox is not ready, read by other
+   * tasks under the mailbox lock while it is ready.
+   */
+  bccam_uart_apiservice_contract_t
+    apiservice_contracts[BCCAM_UART_APISERVICE_MAX_CONTRACTS];
   bccam_uart_apiservice_mailbox_t apiservice_mailbox;
 } bccam_uart_runtime_t;
 
@@ -235,9 +267,9 @@ uint8_t bccam_uart_runtime_apiservice_tx_credit(const bccam_uart_runtime_t *runt
  */
 
 /**
- * True when the API Service is bound and the probe has been answered with
- * VALUE. After ready has been lost, returns false at least once, also when
- * ready has come back since.
+ * True when the API Service is bound and the probe has read every contract.
+ * After ready has been lost, returns false at least once, also when ready has
+ * come back since.
  */
 bool bccam_uart_runtime_apiservice_ready(bccam_uart_runtime_t *runtime);
 
@@ -295,12 +327,30 @@ void bccam_uart_runtime_stage_apiservice_rx(bccam_uart_runtime_t *runtime);
 
 uint8_t bccam_uart_runtime_apiservice_rx_slots(const bccam_uart_runtime_t *runtime);
 
-uint8_t bccam_uart_runtime_apiservice_schema_module_count(
+/** Contracts read by the probe, all of them once the probe is done. */
+uint8_t bccam_uart_runtime_apiservice_contract_count(
   const bccam_uart_runtime_t *runtime);
 
-const bccam_uart_apiservice_schema_module_t *
-bccam_uart_runtime_apiservice_schema_module(const bccam_uart_runtime_t *runtime,
-                                         uint8_t index);
+const bccam_uart_apiservice_contract_t *
+bccam_uart_runtime_apiservice_contract(const bccam_uart_runtime_t *runtime,
+                                       uint8_t index);
+
+/** Why the probe refused the deck, NONE while it has not. */
+bccam_uart_apiservice_refusal_t bccam_uart_runtime_apiservice_refusal(
+  const bccam_uart_runtime_t *runtime);
+
+/** The contract count the deck declared, 0 before the probe read it. */
+uint8_t bccam_uart_runtime_apiservice_contracts_declared(
+  const bccam_uart_runtime_t *runtime);
+
+/**
+ * The flags of the contract at namespace ns[0..length), 0 when there is none.
+ * Callable from any task: false, without flags, while the API Service is not
+ * ready, as the contracts are then not known.
+ */
+bool bccam_uart_runtime_apiservice_namespace_flags(bccam_uart_runtime_t *runtime,
+                                                   const uint8_t *ns, size_t length,
+                                                   uint8_t *flags);
 
 uint16_t bccam_uart_runtime_get_apiservice_malformed_count(
   const bccam_uart_runtime_t *runtime);

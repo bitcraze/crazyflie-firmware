@@ -212,7 +212,7 @@ static uint8_t bcCamLogSchemaCount(uint32_t timestamp, void *data) {
   (void)data;
   bccam_uart_service_status_t status;
   bccam_uart_service_get_status(&status);
-  return status.apiservice_schema_count;
+  return status.apiservice_contract_count;
 }
 
 static logByFunction_t driverStateLogDef = {
