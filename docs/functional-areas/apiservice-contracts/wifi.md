@@ -1,0 +1,250 @@
+---
+title: bitcraze.wifi contract
+page_id: apiservice_contract_wifi
+---
+
+> **Status: Draft, version 0.1.** Paths and values may still change. See
+> [API Service contracts](index.md) for the conventions and the version rule.
+
+`bitcraze.wifi` is the WiFi link of a device: as a station that joins a
+network, or as an access point (AP) that other devices join. It covers the
+radio, scanning and the state of the link. The address and the name of the
+device on the network belong to [`bitcraze.network`](network.md), which a
+device with WiFi also implements.
+
+| | |
+|---|---|
+| Contract ID | `bitcraze.wifi` |
+| Version | 0.1 |
+| Trusted-write | Yes: `SET` and `CMD` only over USB, see [Trusted-write](index.md#trusted-write) |
+
+Paths below are relative to the namespace the endpoint mounts the contract
+at, see [Namespaces and paths](index.md#namespaces-and-paths).
+
+## Overview
+
+After boot the radio is idle and the device is on no network. A client
+writes the settings, then runs `connect`, which applies the settings of both
+`bitcraze.wifi` and `bitcraze.network` and brings the link and the network up.
+`disconnect` takes them down and leaves the radio idle.
+
+```text
+SET  ssid       "lab"            stored, nothing runs yet
+SET  password   "secret-pw"      stored
+CMD  connect                     applies wifi and network settings, joins
+     ... NOTIFY state = connected
+     ... NOTIFY ipv4.state = up    of bitcraze.network
+CMD  disconnect                  radio idle
+```
+
+The Crazyflie keeps these steps in [API storage](../apiservice-storage.md)
+and replays them each time the device comes up, so a device on a Crazyflie
+gets that Crazyflie's network. Nothing is stored in the device. These steps
+are written over USB: the contract is [trusted-write](index.md#trusted-write),
+and so is `bitcraze.network`.
+
+## Paths
+
+| Path | Op | Type | Default | Meaning |
+|---|---|---|---|---|
+| `mode` | GET SET | `u8` | 0, station | Link mode: 0 station, 1 access point |
+| `ssid` | GET SET | `bytes` 0 to 32 | - | Station: network to join. AP: name of the device's network. |
+| `password` | SET | `string` 0 or 8 to 63 | - | Station: passphrase of the network to join. AP: WPA2 passphrase of the device's network. Write-only. Empty for an open network. |
+| `ap_channel` | GET SET | `u8` | 6 | AP: channel, 1 to 13, within what the device's country allows |
+| `connect` | CMD | none → OK | - | Apply the settings and bring the link and the network up |
+| `disconnect` | CMD | none → OK | - | Take the link and the network down, radio idle |
+| `state` | GET NOTIFY | `u8` | - | Link state, see [State](#state) |
+| `fail_reason` | GET NOTIFY | `u8` | - | Why the link last failed, see [Fail reasons](#fail-reasons) |
+| `rssi` | GET | `i8` | - | Station: signal of the AP, in dBm. 0 when not connected. |
+| `channel` | GET | `u8` | - | Channel in use. 0 when idle. |
+| `bssid` | GET | `bytes` 6 | - | Station: BSSID of the AP joined. AP: own BSSID. Zeros when idle. |
+| `mac` | GET | `bytes` 6 | - | MAC address of the station interface. Does not change. |
+| `ap_clients` | GET NOTIFY | `u8` | - | AP: number of stations joined. 0 in station mode. |
+| `scan` | CMD | none → OK | - | Start a scan, see [Scan](#scan) |
+| `scan_state` | GET NOTIFY | `u8` | - | 0 idle, 1 scanning, 2 done, 3 failed |
+| `scan_count` | GET | `u8` | - | Number of APs found by the last scan. 0 unless the scan is done. |
+| `scan_result` | CMD | `u8` index → `bytes` | - | One AP of the last scan, see [Scan result](#scan-result) |
+
+The settings (`mode`, `ssid`, `password`, `ap_channel`) are staged: a `SET`
+stores them, and `connect` applies them. A `GET` returns the stored value. The
+password is never returned: `GET` on it answers `operation_not_supported`.
+
+One `ssid` and `password` serve both modes, and `mode` decides how they are
+used. `password` is a passphrase: a raw 64-hex-digit PSK is not supported.
+
+## connect
+
+`connect` applies the settings of `bitcraze.wifi` and `bitcraze.network`
+together, then:
+
+- in station mode, joins `ssid` with `password`, and keeps joining again after
+  a failed join or a loss of the network, until `disconnect`. When several
+  APs have `ssid`, the device chooses which one to join, and it chooses how
+  often it tries again.
+- in AP mode, starts an AP named `ssid` on `ap_channel`, open when
+  `password` is empty, WPA2-PSK otherwise. The SSID is broadcast, not
+  hidden, and the device chooses how many stations it accepts.
+
+It answers `OK` once this has started; progress is reported on `state`,
+`fail_reason`, and on `ipv4.state` of `bitcraze.network`. `connect` while the
+link is up, or coming up, takes it down and brings it up again with the
+settings stored now.
+It is safe to repeat, so a stored script may end with it.
+
+`connect` answers `command_rejected`, and changes nothing, when:
+
+- `ssid` is empty, in either mode,
+- `ap_channel` is not allowed in the device's country,
+- the settings of `bitcraze.network` are not valid together, or not with the
+  mode, see [Combining with bitcraze.wifi](network.md#combining-with-bitcrazewifi).
+
+It answers `busy` while the radio is not ready yet, after boot.
+
+## disconnect
+
+Takes the link and the network down and stops joining again. The radio is
+idle, `state` goes to 0. The settings are kept. `disconnect` while idle
+answers `OK`.
+
+## State
+
+`state` is the state of the link only. Whether the device has an address is
+reported by [`bitcraze.network`](network.md).
+
+| Value | Name | Station | AP |
+|---|---|---|---|
+| 0 | idle | Radio idle, after boot or `disconnect` | same |
+| 1 | connecting | Joining | Starting the AP |
+| 2 | connected | Joined to the AP | AP running |
+| 3 | failed | The last join failed, or the network was lost, see `fail_reason`. The device keeps trying. | The AP could not start, or stopped. The device does not retry. |
+
+```text
+          connect               joined / AP up
+  idle ───────────► connecting ───────────────► connected
+   ▲                    │                        │    ▲
+   │ disconnect         │ join failed,     lost, │    │ joined again
+   │ (from any state)   │ AP start failed  AP    │    │ (station)
+   │                    ▼                stopped │    │
+   └──────────────── failed ◄────────────────────┘    │
+                       │                              │
+                       └──────────────────────────────┘
+```
+
+In station mode `failed` means that the device is trying to join again: it
+stays at `failed` while the join keeps failing, and goes to `connected` when
+a join succeeds. A further failure while retrying only updates
+`fail_reason`. A client that gives up runs `disconnect`.
+
+`fail_reason` is set before `state` goes to 3, and set back to 0 by
+`connect` and when the device joins again.
+
+`channel` and `bssid` change only when `state` does, so a client reads them
+after a `state` change. `rssi` changes all the time and is not sent with
+`NOTIFY` either: a client that shows the signal reads it, about once a
+second.
+
+## Fail reasons
+
+| Value | Name | Meaning |
+|---|---|---|
+| 0 | none | No failure since `connect` |
+| 1 | not_found | Station: no AP with `ssid` was found |
+| 2 | auth | Station: authentication failed, usually a wrong password |
+| 3 | ap_start | AP: the AP could not start |
+| 4 | other | Any other failure |
+
+## Scan
+
+`scan` starts a scan for APs. It answers `OK` once the scan has started, and
+`scan_state` reports its progress:
+
+1. `CMD scan`. While it answers `busy`, send it again after a short delay.
+2. Wait for `scan_state` to leave 1 (scanning), from a `NOTIFY` or by polling.
+3. `GET scan_count`, then `CMD scan_result` with each index from 0.
+
+`scan` answers `busy` while a scan runs, or while the radio cannot scan now,
+for example during a join. The list of the last scan is kept until the next
+scan starts, so it does not change while a client reads it. Hidden networks
+are listed with an empty SSID. A device may limit the number of APs it lists.
+
+A scan works while the link is idle, and in station mode whether it is
+connected or not. A scan while connected takes the radio off the network's
+channel for a while.
+
+A scan does not work while the device runs an AP: from a `connect` in AP
+mode until `disconnect`, `scan` answers `command_rejected`. It would take the
+radio off the AP's channel, away from the stations joined to it. A client
+that needs a scan, for example to choose `ap_channel`, runs `disconnect`,
+scans, then runs `connect` again.
+
+`scan_result` answers `command_rejected` when no scan is done, and
+`invalid_value` when the index is not below `scan_count`.
+
+### Scan result
+
+```text
+ssid_len:u8   0 to 32, 0 for a hidden network
+ssid          ssid_len bytes, not NUL-terminated, not necessarily UTF-8
+rssi:i8       dBm
+channel:u8
+auth:u8       0 open, 1 WEP, 2 WPA-PSK, 3 WPA2-PSK, 4 WPA/WPA2-PSK,
+              5 WPA-Enterprise, 6 WPA3-SAE, 7 WPA2-PSK/WPA3-SAE, 0xff unknown
+bssid         6 bytes
+```
+
+At most 42 bytes. A client must accept, and ignore, bytes after `bssid`: a
+later minor version may add fields.
+
+## Message size
+
+An endpoint that implements `bitcraze.wifi` 0.1 at a namespace of n bytes
+needs a `max_request` of at least 77 + n bytes, and a `max_response` of at
+least 46 bytes, or 17 + n bytes when n is above 29, see
+[Message size](index.md#message-size):
+
+- The longest request is `SET password` with a 63-byte passphrase:
+  5 + (n + 9) + 63 = 77 + n bytes.
+- The longest response is the `VALUE` of `scan_result`, with 42 bytes of
+  data: 46 bytes.
+- The longest `NOTIFY` is the one of `fail_reason`: 4 + (n + 12) + 1 =
+  17 + n bytes.
+
+## Errors
+
+| Error | Cause |
+|---|---|
+| `invalid_value` | `SET` of a value outside its range: an SSID longer than 32 bytes, a password of 1 to 7 or more than 63 bytes, a channel outside 1 to 13, an unknown `mode`. `scan_result` with an index not below `scan_count`. |
+| `command_rejected` | `connect` with settings that cannot be applied, see [connect](#connect). `scan` while the device runs an AP. `scan_result` without a done scan. |
+| `busy` | `connect` before the radio is ready after boot. `scan` while a scan runs or the radio cannot scan now. |
+| `operation_not_supported` | `GET password`. `SET` on a status path. |
+| `access_denied` | Any `SET` or `CMD`, `scan` and `scan_result` included, over a link other than USB. Sent by the Crazyflie. |
+
+## Example: station, stored in the Crazyflie
+
+Each step names the contract of its path. The client puts the path under the
+namespace the endpoint mounts that contract at.
+
+```text
+bitcraze.wifi     SET  mode       u8 0
+bitcraze.wifi     SET  ssid       bytes "lab"
+bitcraze.wifi     SET  password   string "secret-pw"   (stored as a secret step)
+bitcraze.network  SET  ipv4.mode  u8 1                 (auto)
+bitcraze.wifi     CMD  connect
+```
+
+## Example: access point with a DHCP server
+
+```text
+bitcraze.wifi     SET  mode                    u8 1
+bitcraze.wifi     SET  ssid                    bytes "device-1a2b3c"
+bitcraze.wifi     SET  password                string "secret-pw"
+bitcraze.network  SET  ipv4.mode               u8 3                (server)
+bitcraze.network  SET  ipv4.static_address     bytes c0 a8 04 01   (192.168.4.1)
+bitcraze.network  SET  ipv4.static_prefix_len  u8 24               (255.255.255.0)
+bitcraze.wifi     CMD  connect
+```
+
+The device then answers DHCP requests from the stations that join it. A
+client that sets up an AP for a user should propose these values: the
+`hostname` of `bitcraze.network` as `ssid`, 192.168.4.1/24, and a DHCP
+server.
