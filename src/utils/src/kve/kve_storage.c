@@ -61,20 +61,20 @@ uint16_t kveStorageWriteHole(kveMemory_t *kve, size_t address, size_t full_lengt
   header.full_length = full_length;
   header.key_length = 0;
 
-  kve->write(address, &header, sizeof(header));
+  const bool written = kve->write(address, &header, sizeof(header)) == sizeof(header);
   kve->flush();
 
-  return full_length;
+  return written ? full_length : 0;
 }
 
 uint16_t kveStorageWriteEnd(kveMemory_t *kve, size_t address) {
     uint16_t endTag = KVE_END_TAG;
 
-    kve->write(address, &endTag, 2);
+    const bool written = kve->write(address, &endTag, 2) == 2;
 
     kve->flush();
 
-    return 2;
+    return written ? 2 : 0;
 }
 
 void kveStorageMoveMemory(kveMemory_t *kve, size_t sourceAddress, size_t destinationAddress, size_t length)
@@ -95,13 +95,16 @@ void kveStorageMoveMemory(kveMemory_t *kve, size_t sourceAddress, size_t destina
     kve->flush();
 }
 
-size_t kveStorageFindItemByKey(kveMemory_t *kve, size_t address, const char * key) {
+static size_t findItem(kveMemory_t *kve, size_t address, const char * key, uint8_t pendingFlag) {
     static uint8_t searchBuffer[255];
     size_t currentAddress = address;
     uint16_t length;
     uint8_t keyLength;
     uint8_t searchedKeyLength = strlen(key);
 
+    if (searchedKeyLength == 0) {
+        return SIZE_MAX;
+    }
 
     while (currentAddress < (kve->memorySize - 3)) {
         kve->read(currentAddress, searchBuffer, 3);
@@ -114,7 +117,8 @@ size_t kveStorageFindItemByKey(kveMemory_t *kve, size_t address, const char * ke
 
         if (keyLength == searchedKeyLength) {
             kve->read(currentAddress + 3, &searchBuffer, searchedKeyLength);
-            if (!memcmp(key, searchBuffer, keyLength)) {
+            if (searchBuffer[0] == ((uint8_t)key[0] | pendingFlag) &&
+                !memcmp(&key[1], &searchBuffer[1], keyLength - 1)) {
                 return currentAddress;
             }
         }
@@ -123,6 +127,55 @@ size_t kveStorageFindItemByKey(kveMemory_t *kve, size_t address, const char * ke
     }
 
     return SIZE_MAX;
+}
+
+size_t kveStorageFindItemByKey(kveMemory_t *kve, size_t address, const char * key) {
+    return findItem(kve, address, key, 0);
+}
+
+size_t kveStorageFindPendingItem(kveMemory_t *kve, size_t address, const char * key) {
+    return findItem(kve, address, key, KVE_PENDING_FLAG);
+}
+
+uint16_t kveStorageWritePendingItem(kveMemory_t *kve, size_t address, const char* key, size_t length)
+{
+  uint8_t keyField[1 + KVE_STREAM_KEY_MAX_LENGTH];
+  const uint8_t keyLength = strlen(key);
+  const uint16_t fullLength = sizeof(kveItemHeader_t) + keyLength + length;
+
+  // key_length and the marked key first, in one write: until full_length
+  // replaces the end tag at address, nothing of the item is in the table.
+  keyField[0] = keyLength;
+  memcpy(&keyField[1], key, keyLength);
+  keyField[1] |= KVE_PENDING_FLAG;
+  bool written = kve->write(address + sizeof(fullLength), keyField, 1 + keyLength) == 1u + keyLength;
+
+  // full_length last: the item appears in the table whole.
+  written = written && kve->write(address, &fullLength, sizeof(fullLength)) == sizeof(fullLength);
+
+  kve->flush();
+
+  return written ? fullLength : 0;
+}
+
+bool kveStorageClearPending(kveMemory_t *kve, size_t address, const char* key)
+{
+  const uint8_t first = (uint8_t)key[0];
+
+  const bool written = kve->write(address + sizeof(kveItemHeader_t), &first, 1) == 1;
+
+  kve->flush();
+
+  return written;
+}
+
+bool kveStorageIsPending(kveMemory_t *kve, size_t address)
+{
+  uint8_t first = 0;
+
+  kve->read(address + sizeof(kveItemHeader_t), &first, 1);
+
+  return (first & KVE_PENDING_FLAG) != 0;
 }
 
 // Find the first item from `address` with a key that has an overlapping
@@ -155,7 +208,9 @@ size_t kveStorageFindItemByPrefix(kveMemory_t *kve, size_t address,
           if (kve->read(currentAddress + 3, &searchBuffer, keyLength) == 0) {
             return KVE_STORAGE_INVALID_ADDRESS;
           }
-          if (!memcmp(prefix, searchBuffer, searchedKeyLength)) {
+          // A pending item is not a key: never match it
+          if ((searchBuffer[0] & KVE_PENDING_FLAG) == 0 &&
+              !memcmp(prefix, searchBuffer, searchedKeyLength)) {
               memcpy(keyBuffer, searchBuffer, keyLength);
               keyBuffer[keyLength] = 0;
               *itemAddress = currentAddress;

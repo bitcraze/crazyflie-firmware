@@ -9,11 +9,22 @@ The 7kB of the internal EEPROM is used for storage. They are not exposed over CR
 Fetching data should be fairly fast, storing data can be very slow if the storage space needs to be defragmented/garbage collected.
 
 The API is documented in the `storage.h`.
-It currently only implements basic store/fetch/delete functions.
+It implements store/fetch/delete functions, a fetch of part of a buffer at
+an offset, and a streamed store.
 The data stored are buffers and are stored and fetched using a key string.
 Care must be taken to not use generic keys in order to avoid collision.
+Keys are ASCII and shorter than 64 bytes.
 Keys in use start with `prm/` (persistent parameters), `lh/` (Lighthouse
 system) and `aps/` ([API storage](apiservice-storage.md)).
+
+A streamed store writes a buffer that is too large to hold in RAM:
+`storageStreamBegin()` reserves a pending buffer of its final length,
+`storageStreamWrite()` fills it in parts, and `storageStreamCommit()` makes it
+the key's buffer, replacing the current one. `storageStreamAbort()` drops it.
+Until the commit, every other call still sees the key's current buffer. Each
+call takes the storage lock for its own duration only, so other storage
+users may run in between. A pending buffer left by a reset is dropped at
+boot.
 
 
 ## Embedded KV format
@@ -39,6 +50,15 @@ KV couples are written one after each other. If one KV is at memory position *n*
 
 If the key has a length of 0, it indicates a hole and the length indicates
 the offset to the next entry.
+
+If bit 7 of the key's first byte is set, the entry is the pending value of a
+streamed store for the key with that bit cleared. No lookup matches it, as
+keys are ASCII. The begin writes the new end tag after the entry first, then
+its key length and key, and its length last, over the old end tag: the entry
+only enters the table once its key is written. Its data is not written then.
+The commit turns the key's current entry into a hole, then clears the bit.
+At boot, once the table is checked, every pending entry left is turned into
+a hole, then the table is defragmented.
 
 A length of 0xffff means the end of the table.
 

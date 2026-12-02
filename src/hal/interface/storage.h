@@ -79,6 +79,57 @@ bool storageStore(const char* key, const void* buffer, size_t length);
 size_t storageFetch(const char *key, void* buffer, size_t length);
 
 /**
+ * Fetch part of a buffer from the memory at some key.
+ *
+ * @param[key] Null terminated string for the key. Its length must be between 1 and 255.
+ * @param[offset] First byte of the stored buffer to copy
+ * @param[buffer] Pointer to the buffer where the data should be copied
+ * @param[length] Max length to copy in the buffer
+ *
+ * @return length of the data read: up to length bytes from offset. 0 when the key is
+ *         not found or offset is at or past the end of the stored buffer.
+ */
+size_t storageFetchAt(const char *key, size_t offset, void* buffer, size_t length);
+
+/**
+ * Size of the buffer stored at some key.
+ *
+ * @return true and the size in *size when the key is found, false otherwise.
+ */
+bool storageGetSize(const char *key, size_t *size);
+
+/**
+ * Streamed store: write a buffer in parts, then make it the buffer of the key
+ * in one step. Each call takes the storage lock for its own duration only, so
+ * other storage calls may run between them.
+ *
+ * storageStreamBegin() reserves a pending buffer of its final length. The
+ * pending buffer is not visible: storageFetch(), storageForeach() and the
+ * others still see the key's current buffer, if any, until
+ * storageStreamCommit(). A pending buffer left by a reset is dropped at boot.
+ * There is one pending buffer per key; keys must be ASCII and shorter than 64
+ * bytes.
+ *
+ * storageStreamBegin() can take a lot of time to complete, as storageStore():
+ * the memory may be defragmented. It drops an earlier pending buffer of the
+ * key. It fails when there is no place left in memory.
+ */
+bool storageStreamBegin(const char *key, size_t length);
+
+/** Write data at offset into the pending buffer of key. False when there is
+ * none, or the data does not fit it. */
+bool storageStreamWrite(const char *key, size_t offset, const void *data, size_t length);
+
+/** Make the pending buffer the buffer of key, replacing the current one: the
+ * current buffer is removed, then the pending one made current. False when
+ * there is no pending buffer or a write failed. When the second write fails,
+ * the key has no buffer left; storageStreamAbort() then drops the pending one. */
+bool storageStreamCommit(const char *key);
+
+/** Drop the pending buffer of key. True also when there was none. */
+bool storageStreamAbort(const char *key);
+
+/**
  * Deletes and entry from the storage.
  *
  * @param[key] Null terminated string for the key. Its length must be between 1 and 255.

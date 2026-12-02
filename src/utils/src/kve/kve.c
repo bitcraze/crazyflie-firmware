@@ -24,36 +24,59 @@ static size_t min(size_t a, size_t b)
     }
 }
 
-// Utility function
-static bool appendItemToEnd(kveMemory_t *kve, size_t address, const char* key, const void* buffer, size_t length) {
-    size_t itemAddress = kveStorageFindEnd(kve, address);
+// Utility functions
+
+static bool keyIsAscii(const char* key) {
+    return ((uint8_t)key[0] & KVE_PENDING_FLAG) == 0;
+}
+
+static bool streamKeyIsValid(const char* key) {
+    const size_t length = strlen(key);
+    return length > 0 && length < KVE_STREAM_KEY_MAX_LENGTH && keyIsAscii(key);
+}
+
+// Find room for an item of fullLength at the end of the table, with the end
+// tag after it. Defragment when the free tail is too short.
+// Return the address of the current end tag, where the item goes, or an
+// invalid address when there is no room.
+static size_t findRoomAtEnd(kveMemory_t *kve, size_t fullLength) {
+    size_t itemAddress = kveStorageFindEnd(kve, FIRST_ITEM_ADDRESS);
 
     // If it is over the end of the memory, table corrupted
     // Do not write anything ...
     if (KVE_STORAGE_IS_VALID(itemAddress) == false) {
         DEBUG_PRINT("Error: table corrupted!\n");
+        return KVE_STORAGE_INVALID_ADDRESS;
+    }
+
+    if ((itemAddress + fullLength + KVE_END_TAG_LENDTH) < kve->memorySize) {
+        return itemAddress;
+    }
+
+    // Otherwise, defrag and try again!
+    kveDefrag(kve);
+
+    itemAddress = kveStorageFindEnd(kve, FIRST_ITEM_ADDRESS);
+
+    if (KVE_STORAGE_IS_VALID(itemAddress) &&
+        (itemAddress + fullLength + KVE_END_TAG_LENDTH) < kve->memorySize) {
+        return itemAddress;
+    }
+
+    // Memory full!
+    DEBUG_PRINT("Error: memory full!");
+    return KVE_STORAGE_INVALID_ADDRESS;
+}
+
+static bool appendItemToEnd(kveMemory_t *kve, const char* key, const void* buffer, size_t length) {
+    size_t itemAddress = findRoomAtEnd(kve, sizeof(kveItemHeader_t) + strlen(key) + length);
+
+    if (KVE_STORAGE_IS_VALID(itemAddress) == false) {
         return false;
     }
 
-    // Test that there is enough space to write the item
-    if ((itemAddress + sizeof(kveItemHeader_t) + strlen(key) + length + KVE_END_TAG_LENDTH) < kve->memorySize) {
-        itemAddress += kveStorageWriteItem(kve, itemAddress, key, buffer, length);
-        kveStorageWriteEnd(kve, itemAddress);
-    } else {
-        // Otherwise, defrag and try to insert again!
-        kveDefrag(kve);
-
-        itemAddress = kveStorageFindEnd(kve, FIRST_ITEM_ADDRESS);
-
-        if ((itemAddress + sizeof(kveItemHeader_t) + strlen(key) + length + KVE_END_TAG_LENDTH) < kve->memorySize) {
-            itemAddress += kveStorageWriteItem(kve, itemAddress, key, buffer, length);
-            kveStorageWriteEnd(kve, itemAddress);
-        } else {
-            // Memory full!
-            DEBUG_PRINT("Error: memory full!");
-            return false;
-        }
-    }
+    itemAddress += kveStorageWriteItem(kve, itemAddress, key, buffer, length);
+    kveStorageWriteEnd(kve, itemAddress);
 
     return true;
 }
@@ -94,11 +117,16 @@ void kveDefrag(kveMemory_t *kve) {
 bool kveStore(kveMemory_t *kve, const char* key, const void* buffer, size_t length) {
     size_t itemAddress;
 
+    // The first key bit 7 marks pending items
+    if (!keyIsAscii(key)) {
+        return false;
+    }
+
     // Search if the key is already present in the table
     itemAddress = kveStorageFindItemByKey(kve, FIRST_ITEM_ADDRESS, key);
     if (KVE_STORAGE_IS_VALID(itemAddress) == false) {
         // Item does not exit, find the end of the table to insert it
-        return appendItemToEnd(kve, FIRST_ITEM_ADDRESS, key, buffer, length);
+        return appendItemToEnd(kve, key, buffer, length);
     } else {
         // Item exist, verify that the data has the same size
         kveItemHeader_t currentItem = kveStorageGetItemInfo(kve, itemAddress);
@@ -106,7 +134,7 @@ bool kveStore(kveMemory_t *kve, const char* key, const void* buffer, size_t leng
         if (currentItem.full_length != newLength) {
             // If not, delete the item and find the end of the table
             kveStorageWriteHole(kve, itemAddress, currentItem.full_length);
-            return appendItemToEnd(kve, FIRST_ITEM_ADDRESS, key, buffer, length);
+            return appendItemToEnd(kve, key, buffer, length);
         } else {
             kveStorageWriteItem(kve, itemAddress, key, buffer, length);
         }
@@ -157,15 +185,40 @@ bool kveForeach(kveMemory_t *kve, const char *prefix, kveFunc_t func)
 
 size_t kveFetch(kveMemory_t *kve, const char* key, void* buffer, size_t bufferLength)
 {
+    return kveFetchAt(kve, key, 0, buffer, bufferLength);
+}
+
+size_t kveFetchAt(kveMemory_t *kve, const char *key, size_t offset, void *buffer, size_t length)
+{
     size_t itemAddress = kveStorageFindItemByKey(kve, FIRST_ITEM_ADDRESS, key);
 
-    if (KVE_STORAGE_IS_VALID(itemAddress)) {
-        kveItemHeader_t header = kveStorageGetItemInfo(kve, itemAddress);
-        const size_t storeSize = header.full_length - header.key_length - sizeof(header);
-        size_t readLength = min(storeSize, bufferLength);
-        return kveStorageGetBuffer(kve, itemAddress, header, buffer, readLength);
+    if (KVE_STORAGE_IS_VALID(itemAddress) == false) {
+        return 0;
     }
-    return 0;
+
+    kveItemHeader_t header = kveStorageGetItemInfo(kve, itemAddress);
+    const size_t storeSize = kveStorageGetBufferLength(header);
+    if (offset >= storeSize) {
+        return 0;
+    }
+
+    const size_t readLength = min(storeSize - offset, length);
+    if (kve->read(itemAddress + sizeof(header) + header.key_length + offset, buffer, readLength) != readLength) {
+        return 0;
+    }
+    return readLength;
+}
+
+bool kveGetSize(kveMemory_t *kve, const char *key, size_t *size)
+{
+    size_t itemAddress = kveStorageFindItemByKey(kve, FIRST_ITEM_ADDRESS, key);
+
+    if (KVE_STORAGE_IS_VALID(itemAddress) == false) {
+        return false;
+    }
+
+    *size = kveStorageGetBufferLength(kveStorageGetItemInfo(kve, itemAddress));
+    return true;
 }
 
 bool kveDelete(kveMemory_t *kve, const char* key) {
@@ -178,6 +231,118 @@ bool kveDelete(kveMemory_t *kve, const char* key) {
     }
 
     return false;
+}
+
+// Streamed write
+
+bool kveStreamBegin(kveMemory_t *kve, const char *key, size_t length)
+{
+    if (!streamKeyIsValid(key)) {
+        return false;
+    }
+
+    if (!kveStreamAbort(kve, key)) {
+        return false;
+    }
+
+    const size_t fullLength = sizeof(kveItemHeader_t) + strlen(key) + length;
+    if (fullLength >= KVE_END_TAG) {
+        return false;
+    }
+
+    size_t itemAddress = findRoomAtEnd(kve, fullLength);
+    if (KVE_STORAGE_IS_VALID(itemAddress) == false) {
+        return false;
+    }
+
+    // The new end tag first: the table keeps its old end until the pending
+    // item's header replaces it.
+    return kveStorageWriteEnd(kve, itemAddress + fullLength) != 0 &&
+           kveStorageWritePendingItem(kve, itemAddress, key, length) != 0;
+}
+
+bool kveStreamWrite(kveMemory_t *kve, const char *key, size_t offset, const void *data, size_t length)
+{
+    if (!streamKeyIsValid(key)) {
+        return false;
+    }
+
+    size_t itemAddress = kveStorageFindPendingItem(kve, FIRST_ITEM_ADDRESS, key);
+    if (KVE_STORAGE_IS_VALID(itemAddress) == false) {
+        return false;
+    }
+
+    kveItemHeader_t header = kveStorageGetItemInfo(kve, itemAddress);
+    const size_t dataLength = kveStorageGetBufferLength(header);
+    if (offset > dataLength || length > dataLength - offset) {
+        return false;
+    }
+    if (length == 0) {
+        return true;
+    }
+
+    const bool written = kve->write(itemAddress + sizeof(header) + header.key_length + offset, data, length) == length;
+    kve->flush();
+
+    return written;
+}
+
+bool kveStreamCommit(kveMemory_t *kve, const char *key)
+{
+    if (!streamKeyIsValid(key)) {
+        return false;
+    }
+
+    size_t pendingAddress = kveStorageFindPendingItem(kve, FIRST_ITEM_ADDRESS, key);
+    if (KVE_STORAGE_IS_VALID(pendingAddress) == false) {
+        return false;
+    }
+
+    // Replace the live value: a hole over it, then the pending item becomes
+    // the key's item.
+    size_t liveAddress = kveStorageFindItemByKey(kve, FIRST_ITEM_ADDRESS, key);
+    if (KVE_STORAGE_IS_VALID(liveAddress)) {
+        kveItemHeader_t header = kveStorageGetItemInfo(kve, liveAddress);
+        if (kveStorageWriteHole(kve, liveAddress, header.full_length) == 0) {
+            return false;
+        }
+    }
+
+    return kveStorageClearPending(kve, pendingAddress, key);
+}
+
+bool kveStreamAbort(kveMemory_t *kve, const char *key)
+{
+    if (!streamKeyIsValid(key)) {
+        return false;
+    }
+
+    size_t itemAddress = kveStorageFindPendingItem(kve, FIRST_ITEM_ADDRESS, key);
+    if (KVE_STORAGE_IS_VALID(itemAddress)) {
+        kveItemHeader_t header = kveStorageGetItemInfo(kve, itemAddress);
+        return kveStorageWriteHole(kve, itemAddress, header.full_length) != 0;
+    }
+
+    return true;
+}
+
+void kveDropPending(kveMemory_t *kve)
+{
+    size_t itemAddress = FIRST_ITEM_ADDRESS;
+
+    while (itemAddress < (kve->memorySize - sizeof(kveItemHeader_t))) {
+        kveItemHeader_t header = kveStorageGetItemInfo(kve, itemAddress);
+
+        if (header.full_length == KVE_END_TAG || header.full_length < sizeof(header)) {
+            break;
+        }
+
+        if (header.key_length != 0 && kveStorageIsPending(kve, itemAddress)) {
+            kveStorageWriteHole(kve, itemAddress, header.full_length);
+        }
+
+        itemAddress += header.full_length;
+    }
 }
 
 void kveFormat(kveMemory_t *kve) {

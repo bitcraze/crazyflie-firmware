@@ -135,8 +135,15 @@ void storageInit()
   storageMutex = xSemaphoreCreateMutex();
 
   isInit = true;
-  if (DEFRAG_ON_STARTUP) {
-    kveDefrag(&kve);
+
+  // A table that does not check is left alone: storageTest() reformats it.
+  if (kveCheck(&kve)) {
+    // Streamed stores that a reset interrupted, before the defrag reclaims
+    // their space.
+    kveDropPending(&kve);
+    if (DEFRAG_ON_STARTUP) {
+      kveDefrag(&kve);
+    }
   }
 }
 
@@ -197,6 +204,96 @@ size_t storageFetch(const char *key, void* buffer, size_t length)
   xSemaphoreTake(storageMutex, portMAX_DELAY);
 
   size_t result = kveFetch(&kve, key, buffer, length);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+size_t storageFetchAt(const char *key, size_t offset, void* buffer, size_t length)
+{
+  if (!isInit) {
+    return 0;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  size_t result = kveFetchAt(&kve, key, offset, buffer, length);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageGetSize(const char *key, size_t *size)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveGetSize(&kve, key, size);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamBegin(const char *key, size_t length)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamBegin(&kve, key, length);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamWrite(const char *key, size_t offset, const void *data, size_t length)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamWrite(&kve, key, offset, data, length);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamCommit(const char *key)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamCommit(&kve, key);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamAbort(const char *key)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamAbort(&kve, key);
 
   xSemaphoreGive(storageMutex);
 
