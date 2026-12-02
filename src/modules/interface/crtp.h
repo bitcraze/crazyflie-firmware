@@ -176,6 +176,20 @@ struct crtpLinkOperations
 void crtpSetLink(struct crtpLinkOperations * lk);
 
 /**
+ * True for a link whose packets may change protected settings, such as the
+ * Wi-Fi credentials of a deck. The single place that decides trust: today
+ * only USB is trusted. The radio, which also carries BLE, and CPX are not.
+ */
+bool crtpLinkIsTrusted(const struct crtpLinkOperations *lk);
+
+/**
+ * crtpLinkIsTrusted() of the link that delivered the packet being handled.
+ * Only valid inside a port callback (crtpRegisterPortCB()), which runs in the
+ * CRTP RX task; false anywhere else.
+ */
+bool crtpRxLinkIsTrusted(void);
+
+/**
  * Check if the connection timeout has been reached, otherwise
  * we will assume that we are connected.
  *

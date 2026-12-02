@@ -66,14 +66,25 @@ int crtpSendPacket(CRTPPacket *packet) {
   return crtpSendPacketBlock(packet);
 }
 
-static void deliver(uint8_t channel, const uint8_t *data, size_t length) {
+static void deliverFrom(bool trusted, uint8_t channel, const uint8_t *data, size_t length) {
   CRTPPacket packet;
   memset(&packet, 0, sizeof(packet));
   packet.header = CRTP_HEADER(CRTP_PORT_APISERVICE, channel);
   memcpy(packet.data, data, length);
   packet.size = (uint8_t)length;
-  crtpApiserviceHandlePacketForTest(&packet);
+  crtpApiserviceHandlePacketFromForTest(&packet, trusted);
 }
+
+/** A packet from a trusted link, as over USB. */
+static void deliver(uint8_t channel, const uint8_t *data, size_t length) {
+  deliverFrom(true, channel, data, length);
+}
+
+/** A packet from an untrusted link, as over the radio. */
+#define DELIVER_UNTRUSTED(channel, ...) do { \
+    const uint8_t bytes_[] = {__VA_ARGS__}; \
+    deliverFrom(false, (channel), bytes_, sizeof(bytes_)); \
+  } while (0)
 
 #define DELIVER(channel, ...) do { \
     const uint8_t bytes_[] = {__VA_ARGS__}; \
@@ -129,7 +140,19 @@ static int fakeSubmit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *req
   return 0;
 }
 
-static const ApiserviceEndpointOps fakeOps = {fakeIsReady, fakeSubmit};
+/** "wifi" is trusted-write on every fake endpoint. */
+static bool fakeNamespaceFlags(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
+                               size_t length, uint8_t *flags) {
+  (void)endpoint;
+  *flags = length == 4u && memcmp(ns, "wifi", 4u) == 0 ? 0x01u : 0u;
+  return true;
+}
+
+static const ApiserviceEndpointOps fakeOps = {
+  .isReady = fakeIsReady,
+  .submit = fakeSubmit,
+  .namespaceFlags = fakeNamespaceFlags,
+};
 
 /** Register cf:stm32 (0) and deck:bcCam (1), both ready, then freeze. */
 static void registerAndFreeze(void) {
@@ -697,4 +720,53 @@ void testLongNotifyIsFragmented(void) {
   TEST_ASSERT_EQUAL_UINT8(1, whole[0]);
   TEST_ASSERT_EQUAL_UINT8(0, whole[1]);
   TEST_ASSERT_EQUAL_MEMORY(notify, &whole[2], 60);
+}
+
+// ---- Link trust ----
+
+void testRequestCarriesTheTrustOfItsLink(void) {
+  registerAndFreeze();
+  DELIVER(2, 0x80, 1, 0x01, 7, 1, 'q');
+  TEST_ASSERT_TRUE(fakes[1].last->trusted);
+  const uint8_t ok[] = {0x80, 0};
+  completeLast(1, 0, ok, sizeof(ok));
+  crtpApiserviceFinishSlotsForTest();
+  DELIVER_UNTRUSTED(2, 0x80, 1, 0x01, 8, 1, 'q');
+  TEST_ASSERT_FALSE(fakes[1].last->trusted);
+}
+
+void testUntrustedWriteToTrustedWriteNamespaceIsAnsweredAccessDenied(void) {
+  registerAndFreeze();
+  DELIVER_UNTRUSTED(2, 0x80, 1, 0x02, 9, 4, 'w', 'i', 'f', 'i', 0x10, 1, 5);
+  TEST_ASSERT_EQUAL_UINT(0, fakes[1].submits);
+  crtpApiserviceFinishSlotsForTest();
+  // A normal response, tunnel status 0: ERROR access_denied with the client's ID.
+  TEST_ASSERT_EQUAL_UINT(1, sentCount);
+  TEST_ASSERT_EQUAL_UINT8(0x80, sent[0].data[0]);
+  TEST_ASSERT_EQUAL_UINT8(1, sent[0].data[1]);
+  TEST_ASSERT_EQUAL_UINT8(0, sent[0].data[2]);
+  TEST_ASSERT_EQUAL_UINT8(0x82, sent[0].data[3]);
+  TEST_ASSERT_EQUAL_UINT8(9, sent[0].data[4]);
+  TEST_ASSERT_EQUAL_UINT8(0x0a, sent[0].data[5]);
+
+  // The same request over a trusted link reaches the endpoint.
+  fakes[1].completeInSubmit = true;
+  DELIVER(2, 0x80, 1, 0x02, 9, 4, 'w', 'i', 'f', 'i', 0x10, 1, 5);
+  TEST_ASSERT_EQUAL_UINT(1, fakes[1].submits);
+  crtpApiserviceFinishSlotsForTest();
+  EXPECT_PACKET(1, 2, 0x80, 1, 0, 0x80, 9);
+}
+
+void testFragmentFromAnotherTrustIsBadMessage(void) {
+  registerAndFreeze();
+  // Fragment 0 over the radio, fragment 1 over USB.
+  DELIVER_UNTRUSTED(2, 0x00, 1, 0x02, 5, 4, 'w', 'i');
+  DELIVER(2, 0x81, 'f', 'i', 0x10, 1, 5);
+  EXPECT_PACKET(0, 2, 0x80, 1, EBADMSG, 0x02, 5);
+  TEST_ASSERT_EQUAL_UINT(0, fakes[1].submits);
+  // And the other way round.
+  DELIVER(2, 0x00, 1, 0x02, 6, 4, 'w', 'i');
+  DELIVER_UNTRUSTED(2, 0x81, 'f', 'i', 0x10, 1, 5);
+  EXPECT_PACKET(1, 2, 0x80, 1, EBADMSG, 0x02, 6);
+  TEST_ASSERT_EQUAL_UINT(0, fakes[1].submits);
 }

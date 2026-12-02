@@ -47,6 +47,45 @@ The Crazyflie itself serves the endpoint `cf:stm32`, registered before the
 decks. It holds [API storage](../apiservice-storage.md): scripts of requests
 kept in the persistent storage and sent to an endpoint each time it comes up.
 
+## Trusted links and protected contracts
+
+An endpoint lists the service contracts it implements with
+`GET meta.schema_module_count` and `CMD meta.schema_module <u8 index>`. Each
+entry has a `flags` byte. A contract with the **trusted-write** flag (bit 0)
+can only be changed over a trusted link: the Crazyflie refuses a request when
+all of these hold:
+
+- its kind is `SET` or `CMD`;
+- it did not come over a trusted link;
+- the contract mounted at its namespace has trusted-write. The namespace is
+  the path up to the first `.`, or the whole path if it has none.
+
+`GET` is never refused, and paths under no contract, or under a contract
+without the flag, are open over any link. For example, `bitcraze.wifi` is
+trusted-write on the Camera Deck: over the radio, `GET wifi.state` works but
+`SET wifi.ssid` and `CMD wifi.scan` are refused.
+
+**Trusted links.** Only USB is trusted. The radio, which carries both the
+Crazyradio and BLE, and CPX are not: the Crazyflie cannot tell them apart, and
+none is authenticated. The decision is made in one place,
+`crtpLinkIsTrusted()`.
+
+**The refusal** is a normal `bitcraze.api` answer: status 0 and an `ERROR`
+with the code `access_denied` (`0x0a`), made by the Crazyflie itself. The
+request never reaches the endpoint. Clients act on the code; the detail text
+is not fixed.
+
+**Unknown contracts.** The Crazyflie knows an endpoint's contracts once it is
+ready: the Camera Deck reads them before it reports ready. If an endpoint
+does not know them at that moment, a `SET` or `CMD` from an untrusted link
+answers `ENOTCONN`.
+
+A message has one origin: a fragment from a link of another trust than its
+fragment 0 breaks it with `EBADMSG`.
+
+API storage applies the same rule when a script is written, see
+[API storage](../apiservice-storage.md#trusted-links).
+
 ## Channel 0: catalog
 
 ```text
@@ -206,28 +245,39 @@ next index 0.
 | index 0 | Same endpoint and request ID already outstanding  | `EBUSY`                        |
 | index 0 | No free slot                                      | `ENOBUFS`                      |
 | any     | Index is not the expected one (and not 0)         | `EBADMSG`                      |
+| any     | Fragment from a link of another trust than fragment 0 | `EBADMSG`                  |
 | any     | Total exceeds `max_message`                       | `EMSGSIZE`                     |
 | last    | Endpoint refuses: not ready, over its `max_request`, no room on its link, … | `ENOTCONN`, `EMSGSIZE`, `ENOBUFS`, … |
+| last    | Untrusted `SET` or `CMD`, endpoint's contracts not known | `ENOTCONN`              |
+| last    | Untrusted `SET` or `CMD` under a trusted-write contract | 0, `ERROR access_denied` body, see [Trusted links](#trusted-links-and-protected-contracts) |
 | last    | Accepted                                          | later, with the response       |
 
 ### Examples
 
 Catalog for these examples: 0 = `cf:stm32`, 1 = `deck:bcCam`.
 
-`GET meta.schema_modules` on `deck:bcCam`, request ID 7:
+`GET meta.schema_module_count` on `deck:bcCam`, request ID 7. The deck
+implements two contracts:
 
 ```text
-up   ch2  80 01 01 07 13 "meta.schema_modules"           (24 bytes)
-down ch2  80 01 00 81 07 21 01 00
+up   ch2  80 01 01 07 18 "meta.schema_module_count"      (29 bytes)
+down ch2  80 01 00 81 07 10 01 02
 ```
 
-`SET wifi.ssid` to a 32-byte string, request ID 8. The API Service message is
+`SET wifi.ssid` to a 32-byte string, request ID 8, over USB. The API Service message is
 `02 08 09 "wifi.ssid" 20 20 <32 bytes>`, 46 bytes:
 
 ```text
 up   ch2  00 01 02 08 09 "wifi.ssid" 20 20 <first 14 string bytes>  (30 bytes)
 up   ch2  81 <last 18 string bytes>                                 (19 bytes)
 down ch2  80 01 00 80 08
+```
+
+The same `SET` over the radio, as `bitcraze.wifi` is trusted-write. The
+detail text is the firmware's own:
+
+```text
+down ch2  80 01 00 82 08 0a 15 "trusted link required"
 ```
 
 Endpoint not ready:
@@ -266,9 +316,9 @@ never blocks responses, and a later loss is reported in a later event.
 | `EBUSY`      | 16  | 2        | This request ID is already outstanding at this endpoint. |
 | `ENOBUFS`    | 105 | 2        | All slots busy, or the endpoint's link has no room. Retry after a response arrives. |
 | `EMSGSIZE`   | 122 | 2        | Request larger than `max_message` or the endpoint's `max_request`, or a response that does not fit in the slot. |
-| `EBADMSG`    | 77  | 2        | Fragment sequence broken on the way up. |
+| `EBADMSG`    | 77  | 2        | Fragment sequence broken on the way up, or fragments from links of different trust. |
 | `EPROTO`     | 71  | 2        | The endpoint answered with something that is not a response to this request. |
-| `ENOTCONN`   | 128 | 2        | Endpoint not ready. |
+| `ENOTCONN`   | 128 | 2        | Endpoint not ready, or, for an untrusted `SET` or `CMD`, its contracts not known. |
 | `ECONNRESET` | 104 | 2        | The session to the endpoint ended after the request was sent. |
 | `ETIMEDOUT`  | 116 | 2        | The endpoint did not answer in time. Camera Deck: 1000 ms after the request left its queue. |
 | `EIO`        | 5   | 2        | The link refused to send the request. |

@@ -36,6 +36,7 @@
 #include "config.h"
 
 #include "crtp.h"
+#include "usblink.h"
 #include "info.h"
 #include "cfassert.h"
 #include "queuemonitor.h"
@@ -54,6 +55,11 @@ static struct crtpLinkOperations nopLink = {
 };
 
 static struct crtpLinkOperations *link = &nopLink;
+/**
+ * The link of the packet crtpRxTask is handing to the port callbacks, nopLink
+ * otherwise. Written and read in crtpRxTask only.
+ */
+static const struct crtpLinkOperations *rxLink = &nopLink;
 
 #define STATS_INTERVAL 500
 static struct {
@@ -173,9 +179,12 @@ void crtpRxTask(void *param)
 
   while (true)
   {
-    if (link != &nopLink)
+    // Read once: the USB interrupt can switch the link, and the callbacks
+    // must see the link the packet came from.
+    struct crtpLinkOperations *current = link;
+    if (current != &nopLink)
     {
-      if (!link->receivePacket(&p))
+      if (!current->receivePacket(&p))
       {
         if (queues[p.port])
         {
@@ -185,7 +194,9 @@ void crtpRxTask(void *param)
 
         if (callbacks[p.port])
         {
+          rxLink = current;
           callbacks[p.port](&p);
+          rxLink = &nopLink;
         }
 
         stats.rxCount++;
@@ -197,6 +208,16 @@ void crtpRxTask(void *param)
       vTaskDelay(M2T(10));
     }
   }
+}
+
+bool crtpLinkIsTrusted(const struct crtpLinkOperations *lk)
+{
+  return lk != NULL && lk == usblinkGetLink();
+}
+
+bool crtpRxLinkIsTrusted(void)
+{
+  return crtpLinkIsTrusted(rxLink);
 }
 
 void crtpRegisterPortCB(int port, CrtpCallback cb)
