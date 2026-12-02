@@ -73,6 +73,16 @@ typedef struct {
    */
   int (*submit)(const ApiserviceEndpoint *endpoint, ApiserviceRequest *request,
                 const uint8_t *message, size_t length);
+  /**
+   * Optional. The flags (APISERVICE_CONTRACT_*) of the contract the endpoint
+   * mounts at namespace ns[0..length), 0 when there is none. Cheap,
+   * non-blocking, callable from any task. Return false when the endpoint
+   * does not know its contracts now, for example while its link is down:
+   * the router then refuses the SET and CMD of untrusted requests. NULL for
+   * an endpoint without protected namespaces.
+   */
+  bool (*namespaceFlags)(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
+                         size_t length, uint8_t *flags);
 } ApiserviceEndpointOps;
 
 /**
@@ -125,6 +135,18 @@ ApiserviceEndpoint *apiserviceEndpointById(uint8_t id);
 /** Ask the endpoint's provider whether it can take requests now. */
 bool apiserviceEndpointIsReady(const ApiserviceEndpoint *endpoint);
 
+/**
+ * The flags of the contract mounted at the namespace of an API Service path,
+ * path[0..length): the bytes up to the first '.', or the whole path without
+ * one. Asks the provider's namespaceFlags, see ApiserviceEndpointOps.
+ *
+ * @return false when the endpoint does not know its contracts now; true
+ *         with *flags set otherwise, 0 for an endpoint without the op.
+ */
+bool apiserviceEndpointPathFlags(const ApiserviceEndpoint *endpoint,
+                                 const uint8_t *path, size_t length,
+                                 uint8_t *flags);
+
 // ---- Originator side ----
 
 /**
@@ -143,6 +165,12 @@ struct ApiserviceRequest {
   size_t responseCapacity;        ///< Caller.
   ApiserviceCompleteFn complete;     ///< Caller.
   void *user;                     ///< Caller.
+  /**
+   * Caller: the request comes from a trusted link (see crtpLinkIsTrusted())
+   * or from the firmware itself. Only trusted requests may SET or CMD under
+   * a namespace whose contract has APISERVICE_CONTRACT_TRUSTED_WRITE.
+   */
+  bool trusted;
 
   ApiserviceEndpoint *endpoint;      ///< API Service-owned while in flight.
   uint8_t *message;               ///< API Service-owned.
@@ -155,12 +183,18 @@ struct ApiserviceRequest {
  * inside a completion. request and message stay valid and untouched until
  * complete runs.
  *
+ * A SET or CMD that is not trusted, under a namespace whose contract has
+ * APISERVICE_CONTRACT_TRUSTED_WRITE, never reaches the endpoint: the router
+ * accepts it and completes it at once, inside this call, with an ERROR
+ * access_denied response.
+ *
  * @return 0 when accepted: complete runs exactly once. Otherwise a positive
  *         errno and complete never runs: EINVAL for a NULL argument, a
  *         message shorter than 2 bytes or a kind with bit 7 set; EMSGSIZE
  *         above the endpoint's maxRequest; ENOTCONN when the endpoint is not
- *         ready; ENOBUFS when all 256 wire IDs are in flight; or the
- *         provider's errno.
+ *         ready, or does not know its contracts for an untrusted SET or CMD;
+ *         ENOBUFS when all 256 wire IDs are in flight; or the provider's
+ *         errno.
  */
 int apiserviceSubmit(ApiserviceEndpoint *endpoint, ApiserviceRequest *request,
                   uint8_t *message, size_t length);

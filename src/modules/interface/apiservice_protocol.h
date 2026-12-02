@@ -73,6 +73,18 @@
 #define APISERVICE_ERROR_COMMAND_REJECTED 7u
 #define APISERVICE_ERROR_BUSY 8u
 #define APISERVICE_ERROR_INTERNAL_ERROR 9u
+/**
+ * The link the request came from may not make it. Produced by the Crazyflie
+ * itself, never by a device on its wired links.
+ */
+#define APISERVICE_ERROR_ACCESS_DENIED 10u
+
+/**
+ * Flags of a contract in the meta.schema_module entries. Bit 0: a SET or CMD
+ * under the contract's namespace needs a trusted link. The other bits are
+ * reserved and ignored.
+ */
+#define APISERVICE_CONTRACT_TRUSTED_WRITE 0x01u
 
 /**
  * Data length of a value type: -1 for a variable-length type (string,
