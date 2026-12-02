@@ -1188,6 +1188,8 @@ static int sendStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *a
   stepRequest.responseCapacity = sizeof(stepResponse);
   stepRequest.complete = onStepComplete;
   stepRequest.user = NULL;
+  // Replays and storage.run: what the store holds passed the write rule.
+  stepRequest.trusted = true;
   const int result = apiserviceSubmit(endpoint, &stepRequest, stepMessage,
                                       step->requestLength);
   if (result != 0) {
@@ -1591,6 +1593,38 @@ static uint8_t replyNotOnline(ApiserviceLocalReply *reply)
                                    "target not online");
 }
 
+/**
+ * Writing a step under a trusted-write namespace of the target needs a
+ * trusted link, as sending it would. Replays and runs are trusted: under this
+ * rule, every protected step in the store came over a trusted link. The steps
+ * are already checked.
+ * @return 0 when the steps may be written, or an error code with the reply set.
+ */
+static uint8_t checkStepAccess(const uint8_t *steps, size_t length,
+                               const ApiserviceEndpoint *endpoint, bool trusted,
+                               ApiserviceLocalReply *reply)
+{
+  if (trusted) {
+    return 0u;
+  }
+  size_t at = 0u;
+  while (at < length) {
+    step_t step;
+    const char *detail;
+    // Checked: cannot fail.
+    (void)parseStep(steps, length, &at, &step, &detail);
+    uint8_t flags;
+    if (!apiserviceEndpointPathFlags(endpoint, step.path, step.pathLength, &flags)) {
+      return replyNotOnline(reply);
+    }
+    if ((flags & APISERVICE_CONTRACT_TRUSTED_WRITE) != 0u) {
+      return apiserviceLocalReplyError(reply, APISERVICE_ERROR_ACCESS_DENIED,
+                                       "trusted link required for a step");
+    }
+  }
+  return 0u;
+}
+
 static uint8_t cmdWrite(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
 {
   followReformat();
@@ -1636,6 +1670,11 @@ static uint8_t cmdWrite(const ApiserviceLocalValue *argument, ApiserviceLocalRep
   if (!stepsFitEndpoint(steps, stepsLength, endpoint)) {
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
                                      "step too large for target");
+  }
+  const uint8_t access = checkStepAccess(steps, stepsLength, endpoint, argument->trusted,
+                                         reply);
+  if (access != 0u) {
+    return access;
   }
   if (isSessionScript(&id)) {
     return replySessionOpen(reply);
@@ -1789,6 +1828,13 @@ static uint8_t cmdWriteChunk(const ApiserviceLocalValue *argument, ApiserviceLoc
   }
   if (!stepsFitEndpoint(steps, length, session.endpoint)) {
     return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "step too large for target");
+  }
+  const uint8_t access = checkStepAccess(steps, length, session.endpoint, argument->trusted,
+                                         reply);
+  if (access != 0u) {
+    // Ends the session like any refused chunk: nothing of it is kept.
+    endSession(true);
+    return access;
   }
   char key[KEY_LENGTH];
   makeKey(key, session.slot);
@@ -1981,6 +2027,9 @@ static ApiserviceLocalModule module = {
   .contract = "bitcraze.storage",
   .major = CONTRACT_MAJOR,
   .minor = CONTRACT_MINOR,
+  // Not trusted-write: camera settings can be stored over the radio. Writing
+  // a step under a protected namespace checks the link, see checkStepAccess().
+  .flags = 0u,
   .paths = paths,
   .pathCount = sizeof(paths) / sizeof(paths[0]),
   .start = loadIndex,

@@ -17,8 +17,10 @@ endpoint, through the CRTP port 10 tunnel.
 This version has some limits:
 
 - A script targets one endpoint, by its path. Contract targets are refused.
-- There is no link security: any client can read, write, delete and run
-  scripts.
+- Only writing a step under a trusted-write contract needs a trusted link
+  (USB), see [Trusted links](#trusted-links). Over any link, a client can
+  read, delete and run scripts, and write scripts whose steps are all
+  unprotected.
 - A step flagged secret is masked when read back: its content is hidden,
   not its length. `storage.free` and the `storage full` refusal count the
   bytes really stored, so with the masked size they tell the total length
@@ -62,6 +64,33 @@ when the run ends, after the steps' own responses. A run, a `storage.run` or
 a [replay](#replay), holds the following requests until it ends, its
 [busy retries](#busy-steps) included: up to about 3 s for each step. The
 endpoint holds two requests; more answer `ENOBUFS` in the tunnel.
+
+## Trusted links
+
+Rule: **writing a step under a trusted-write namespace needs a trusted link.
+Everything else is open over any link.** Trusted links and trusted-write
+contracts are described in the
+[API Service](crtp/crtp_apiservice.md#trusted-links-and-protected-contracts):
+only USB is trusted, and the Camera Deck's `bitcraze.wifi` is trusted-write.
+
+- `storage.write` and `storage.write_chunk` check each step against the
+  contract the target mounts at the step's namespace, the path up to its
+  first `.`. When the request did not come over a trusted link and a step is
+  under a trusted-write contract, the whole request answers
+  `access_denied` (`0x0a`) and nothing is stored. A refused chunk ends its
+  write session, as any refused chunk does.
+- The target is online when steps are written, so its contracts are known.
+  If it does not know them at that moment, an untrusted write answers
+  `command_rejected` (`target not online`).
+- Open over any link: deleting a script, overwriting it with steps that are
+  all unprotected, `storage.run`, and reading (secret values stay masked).
+- Replays and `storage.run` send their steps as trusted: under this rule,
+  every protected step in the store was written over a trusted link.
+
+Known, accepted limitation: a radio client can delete the Wi-Fi script, or
+overwrite it with unprotected steps. After the next boot, the deck then no
+longer joins its network. This is a denial of service, not a change of
+credentials.
 
 ## Encodings
 
@@ -273,6 +302,9 @@ While a [write session](#write-sessions) writes a script, a `storage.write`
 or a delete of that script answers `busy`: sent again once the session has
 ended, it succeeds. A write or delete of another script is not affected.
 
+A step under a trusted-write contract of the target can only be written over
+a trusted link, see [Trusted links](#trusted-links).
+
 ## Write sessions
 
 A write session writes a script in chunks: `storage.write_begin`, one or
@@ -333,8 +365,9 @@ steps. Each step is checked when its chunk arrives, as in
 `storage.write`, and the step count against `storage.max_steps`. Errors:
 `invalid_value` with `chunk out of order`, `chunk past the declared
 size`, `truncated step`, the step errors of `storage.write`,
-`too many steps` or `step too large for target`; `internal_error` when
-the persistent storage fails to write.
+`too many steps` or `step too large for target`; `access_denied` for a
+protected step over an untrusted link, see [Trusted links](#trusted-links);
+`internal_error` when the persistent storage fails to write.
 
 ### storage.write_commit
 
@@ -373,6 +406,7 @@ when the script never ran or is unknown.
 | `invalid_value` | Malformed script_id, steps or argument, a path that is not printable ASCII, a contract target (`contract targets are not supported yet`), a script for `cf:stm32` itself, steps larger than `storage.max_script` (`script too large`), more steps than `storage.max_steps` (`too many steps`), a step larger than the target's `max_request` (`step too large for target`), or a chunk or commit that does not match its session, see [Write sessions](#write-sessions). |
 | `unsupported_value_type` | Wrong argument type, such as a `u8` where `bytes` is expected. |
 | `command_rejected` | `target not online`: a write with steps, a `storage.write_begin` or a `storage.write_commit` while the target endpoint is absent or not ready (a delete is accepted). `storage full`: no script slot left, or the script does not fit the budget. `not enough room in persistent storage`: the budget has room, but the persistent storage, shared with the parameters and the Lighthouse system, has not. `no write session`: the session token is not the open session's. `script too large for one read`: a `storage.read` without `first` of a script that needs pages. |
+| `access_denied` | A `storage.write` or `storage.write_chunk` with a step under a trusted-write contract of the target, from a link that is not trusted, see [Trusted links](#trusted-links). |
 | `busy` | A write session is open: another `storage.write_begin`, or a `storage.write` or delete of the script it writes. Send the same request again once the session has ended. |
 | `internal_error` | The persistent storage failed to write, or to read a script back. A failed write keeps the old script, except a commit that fails after removing it, see [storage.write_commit](#storagewrite_commit). |
 

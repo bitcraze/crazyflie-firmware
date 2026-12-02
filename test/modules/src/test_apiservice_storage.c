@@ -251,7 +251,10 @@ typedef struct {
   unsigned busyCount;    ///< Answer the first busyCount submits with BUSY.
   bool offlineAfterBusy; ///< Go not ready after a BUSY answer.
   uint32_t answerMs;     ///< Test clock time each answer takes.
+  /** The endpoint does not know its contracts now. */
+  bool contractsUnknown;
   unsigned submits;
+  bool trusted[16];      ///< Of each submit.
   ApiserviceRequest *last;
   uint8_t messages[16][64];
   size_t lengths[16];
@@ -283,6 +286,7 @@ static int fakeSubmit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *req
     memcpy(fake->messages[fake->submits], message, length < 64u ? length : 64u);
     fake->lengths[fake->submits] = length;
     fake->times[fake->submits] = apiserviceStorageNowMsForTest();
+    fake->trusted[fake->submits] = request->trusted;
   }
   fake->submits++;
   fake->last = request;
@@ -318,7 +322,19 @@ static int fakeSubmit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *req
   return 0;
 }
 
-static const ApiserviceEndpointOps fakeOps = {fakeIsReady, fakeSubmit};
+/** Every fake endpoint mounts a trusted-write contract at "wifi". */
+static bool fakeNamespaceFlags(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
+                               size_t length, uint8_t *flags) {
+  const FakeProvider *fake = endpoint->context;
+  *flags = length == 4u && memcmp(ns, "wifi", 4u) == 0 ? APISERVICE_CONTRACT_TRUSTED_WRITE : 0u;
+  return !fake->contractsUnknown;
+}
+
+static const ApiserviceEndpointOps fakeOps = {
+  .isReady = fakeIsReady,
+  .submit = fakeSubmit,
+  .namespaceFlags = fakeNamespaceFlags,
+};
 
 static void initEndpoint(ApiserviceEndpoint *endpoint, const char *path, FakeProvider *fake) {
   memset(endpoint, 0, sizeof(*endpoint));
@@ -2974,4 +2990,111 @@ void testCorruptedStreamedScriptSendsNothing(void) {
   command("storage.read", &argument);
   assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage read failed");
   TEST_ASSERT_TRUE(apiserviceStorageBuffersAreClearForTest());
+}
+
+// ---- Trusted-write steps ----
+
+/** A script with a step under the fake endpoints' trusted-write "wifi". */
+static Buffer wifiSteps(void) {
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "camera.auto_exposure", 0x00, 1u);
+  setStepU8(&steps, "wifi.mode", 0x00, 2u);
+  return steps;
+}
+
+void testUntrustedWriteOfAProtectedStepIsDenied(void) {
+  const Buffer steps = wifiSteps();
+  requestTrusted = false;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertError(APISERVICE_ERROR_ACCESS_DENIED, "trusted link required for a step");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+  TEST_ASSERT_EQUAL_UINT(0u, stores);
+}
+
+void testUntrustedWriteOfUnprotectedStepsIsStored(void) {
+  const Buffer steps = goldenSteps();
+  requestTrusted = false;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  assertRead(camDefault, sizeof(camDefault), &steps);
+}
+
+void testNamespaceIsTheFirstPathSegment(void) {
+  // "wifis.mode" and "wif.mode" are not under "wifi".
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "wifis.mode", 0x00, 2u);
+  setStepU8(&steps, "wif.mode", 0x00, 2u);
+  requestTrusted = false;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  // A path without '.' is its own namespace.
+  steps.length = 0u;
+  setStepU8(&steps, "wifi", 0x00, 2u);
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertError(APISERVICE_ERROR_ACCESS_DENIED, NULL);
+}
+
+void testTrustedWriteOfAProtectedStepIsStoredAndReplayedTrusted(void) {
+  const Buffer steps = wifiSteps();
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  // Anyone may run it, and its steps go out trusted: what the store holds
+  // passed the write rule.
+  requestTrusted = false;
+  runScript(camDefault, sizeof(camDefault));
+  TEST_ASSERT_EQUAL_UINT(2u, cam.submits);
+  TEST_ASSERT_TRUE(cam.trusted[0]);
+  TEST_ASSERT_TRUE(cam.trusted[1]);
+  TEST_ASSERT_EQUAL_HEX8(0x02, cam.messages[1][0]);
+}
+
+void testUntrustedDeleteOfAProtectedScriptIsAccepted(void) {
+  // A known, accepted limitation: deleting is open.
+  const Buffer steps = wifiSteps();
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  requestTrusted = false;
+  writeScript(camDefault, sizeof(camDefault), NULL);
+  assertOk();
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testUntrustedOverwriteWithUnprotectedStepsIsAccepted(void) {
+  const Buffer protectedSteps = wifiSteps();
+  const Buffer steps = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &protectedSteps);
+  assertOk();
+  requestTrusted = false;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  assertRead(camDefault, sizeof(camDefault), &steps);
+}
+
+void testUntrustedWriteWhileTheTargetDoesNotKnowItsContractsIsRefused(void) {
+  const Buffer steps = goldenSteps();
+  cam.contractsUnknown = true;
+  requestTrusted = false;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  // A trusted write does not need them.
+  requestTrusted = true;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+}
+
+void testUntrustedChunkWithAProtectedStepIsDeniedAndEndsTheSession(void) {
+  const Buffer steps = wifiSteps();
+  requestTrusted = false;
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunk(token, 0u, steps.bytes, steps.length);
+  assertError(APISERVICE_ERROR_ACCESS_DENIED, "trusted link required for a step");
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testTrustedChunksWithAProtectedStepAreStored(void) {
+  const Buffer steps = wifiSteps();
+  streamScript(camDefault, sizeof(camDefault), &steps);
+  assertRead(camDefault, sizeof(camDefault), &steps);
 }
