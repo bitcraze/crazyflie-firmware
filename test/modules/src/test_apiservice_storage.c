@@ -404,6 +404,8 @@ static void setStepBytes(Buffer *buffer, const char *path, uint8_t n) {
 
 static uint8_t response[APISERVICE_LOCAL_MAX_MESSAGE];
 static size_t responseLength;
+/** The trust request() gives its requests: true but in the trust tests. */
+static bool requestTrusted;
 
 /** Send [kind, 0x42, path] and, when type >= 0, a TLV. */
 static void request(uint8_t kind, const char *path, int type, const uint8_t *data, size_t length) {
@@ -423,7 +425,8 @@ static void request(uint8_t kind, const char *path, int type, const uint8_t *dat
   }
   TEST_ASSERT_LESS_OR_EQUAL(APISERVICE_LOCAL_MAX_MESSAGE, at);
   memset(response, 0xee, sizeof(response));
-  responseLength = apiserviceLocalDispatch(message, at, response, sizeof(response));
+  responseLength = apiserviceLocalDispatch(message, at, requestTrusted, response,
+                                           sizeof(response));
 }
 
 static void command(const char *path, const Buffer *argument) {
@@ -682,6 +685,7 @@ static void boot(void) {
 void setUp(void) {
   memset(entries, 0, sizeof(entries));
   pollAtMs = 0u;
+  requestTrusted = true;
   formatCount = 0u;
   failStreamBegin = false;
   failStreamWrite = false;
@@ -711,12 +715,19 @@ void tearDown(void) {}
 
 // ---- Schema and sizes ----
 
-void testSchemaModulesGoldenBytes(void) {
-  request(APISERVICE_KIND_GET, "meta.schema_modules", -1, NULL, 0u);
+void testSchemaModuleGoldenBytes(void) {
+  request(APISERVICE_KIND_GET, "meta.schema_module_count", -1, NULL, 0u);
+  size_t length;
+  const uint8_t *count = valueData(APISERVICE_TYPE_U8, &length);
+  TEST_ASSERT_EQUAL_UINT(1u, length);
+  TEST_ASSERT_EQUAL_UINT8(1u, count[0]);
+  const uint8_t index = 0u;
+  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  // bitcraze.storage 0.2, not trusted-write.
   const uint8_t expected[] = {
-    1u, 7u, 's', 't', 'o', 'r', 'a', 'g', 'e',
+    7u, 's', 't', 'o', 'r', 'a', 'g', 'e',
     16u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 's', 't', 'o', 'r', 'a', 'g', 'e',
-    0u, 2u,
+    0u, 2u, 0x00,
   };
   assertBytes(expected, sizeof(expected));
 }

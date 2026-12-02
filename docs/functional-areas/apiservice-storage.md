@@ -37,14 +37,18 @@ This version has some limits:
 `cf:stm32` is an endpoint served by the STM32 firmware itself. It is always
 ready, and takes requests and returns responses of up to 256 bytes. It serves:
 
-- `GET meta.schema_modules`: the contracts it implements, as `bytes`:
-  `count`, then for each module `ns_len, ns, id_len, id, major, minor`. With
-  API storage:
+- `GET meta.schema_module_count`: the number of contracts it implements, as
+  `u8`. With API storage: 1.
+- `CMD meta.schema_module <u8 index>`: one contract, as `bytes`:
+  `ns_len, ns, id_len, id, major, minor, flags`. An index past the count
+  answers `invalid_value`. With API storage, index 0:
 
   ```text
-  01 07 "storage" 10 "bitcraze.storage" 00 02
+  07 "storage" 10 "bitcraze.storage" 00 02 00
   ```
 
+  `bitcraze.storage` is not trusted-write (`flags` 0), so camera settings
+  can be stored over the Crazyradio.
 - the `storage.*` paths below.
 
 Any other path answers `unknown_path`. A path is either a state, read with

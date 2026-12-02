@@ -90,6 +90,47 @@ static const ApiserviceLocalPath testPaths[] = {
 
 static ApiserviceLocalModule testModule;
 
+// ---- Trusted-write module "secure" ----
+
+static uint8_t secret;
+static unsigned secureCalls;
+
+static uint8_t getSecret(ApiserviceLocalReply *reply) {
+  return apiserviceLocalReplyValue(reply, APISERVICE_TYPE_U8, &secret, 1u);
+}
+
+static uint8_t setSecret(const ApiserviceLocalValue *value, ApiserviceLocalReply *reply) {
+  (void)reply;
+  secureCalls++;
+  secret = value->data[0];
+  return 0u;
+}
+
+static uint8_t doSecure(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply) {
+  (void)argument;
+  (void)reply;
+  secureCalls++;
+  return 0u;
+}
+
+static const ApiserviceLocalPath securePaths[] = {
+  {.name = "value", .get = getSecret, .set = setSecret},
+  {.name = "go", .command = doSecure},
+};
+
+static ApiserviceLocalModule secureModule;
+
+static void initSecureModule(void) {
+  memset(&secureModule, 0, sizeof(secureModule));
+  secureModule.ns = "secure";
+  secureModule.contract = "bitcraze.secure";
+  secureModule.major = 0u;
+  secureModule.minor = 1u;
+  secureModule.flags = APISERVICE_CONTRACT_TRUSTED_WRITE;
+  secureModule.paths = securePaths;
+  secureModule.pathCount = sizeof(securePaths) / sizeof(securePaths[0]);
+}
+
 static void initTestModule(void) {
   memset(&testModule, 0, sizeof(testModule));
   testModule.ns = "test";
@@ -107,10 +148,13 @@ static void initTestModule(void) {
 
 static uint8_t response[APISERVICE_LOCAL_MAX_MESSAGE];
 static size_t responseLength;
+/** The trust the dispatches below give their requests. */
+static bool requestTrusted;
 
 static void dispatch(const uint8_t *message, size_t length) {
   memset(response, 0xee, sizeof(response));
-  responseLength = apiserviceLocalDispatch(message, length, response, sizeof(response));
+  responseLength = apiserviceLocalDispatch(message, length, requestTrusted, response,
+                                           sizeof(response));
 }
 
 /** Send [kind, 0x42, path] and, when type >= 0, a TLV. */
@@ -165,7 +209,12 @@ void setUp(void) {
   polls = 0u;
   starts = 0u;
   memset(&lastArgument, 0, sizeof(lastArgument));
+  secret = 0u;
+  secureCalls = 0u;
+  requestTrusted = true;
   TEST_ASSERT_EQUAL(0, apiserviceLocalModuleRegister(&testModule));
+  initSecureModule();
+  TEST_ASSERT_EQUAL(0, apiserviceLocalModuleRegister(&secureModule));
   apiserviceLocalInit();
   apiserviceEndpointFreeze();
 }
@@ -220,24 +269,88 @@ void testModuleRegistrationChecks(void) {
   TEST_ASSERT_EQUAL(EBUSY, apiserviceLocalModuleRegister(&late));
 }
 
-// ---- meta.schema_modules ----
+// ---- meta.schema_module_count and meta.schema_module ----
 
-void testSchemaModulesListsTheModules(void) {
-  request(APISERVICE_KIND_GET, "meta.schema_modules", -1, NULL, 0u);
-  const uint8_t expected[] = {
-    1u, 4u, 't', 'e', 's', 't',
-    13u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 't', 'e', 's', 't',
-    2u, 3u,
-  };
-  assertValue(APISERVICE_TYPE_BYTES, expected, sizeof(expected));
+void testSchemaModuleCountCountsTheModules(void) {
+  request(APISERVICE_KIND_GET, "meta.schema_module_count", -1, NULL, 0u);
+  const uint8_t expected = 2u;
+  assertValue(APISERVICE_TYPE_U8, &expected, 1u);
 }
 
-void testSchemaModulesIsReadOnly(void) {
+void testSchemaModuleListsTheModulesInRegistrationOrder(void) {
+  uint8_t index = 0u;
+  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  const uint8_t test[] = {
+    4u, 't', 'e', 's', 't',
+    13u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 't', 'e', 's', 't',
+    2u, 3u, 0x00,
+  };
+  assertValue(APISERVICE_TYPE_BYTES, test, sizeof(test));
+
+  index = 1u;
+  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  const uint8_t secure[] = {
+    6u, 's', 'e', 'c', 'u', 'r', 'e',
+    15u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 's', 'e', 'c', 'u', 'r', 'e',
+    0u, 1u, APISERVICE_CONTRACT_TRUSTED_WRITE,
+  };
+  assertValue(APISERVICE_TYPE_BYTES, secure, sizeof(secure));
+}
+
+void testSchemaModuleChecksItsIndex(void) {
+  const uint8_t index = 2u;
+  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE);
+  TEST_ASSERT_EQUAL_MEMORY("index out of range", &response[4], response[3]);
+  request(APISERVICE_KIND_CMD, "meta.schema_module", -1, NULL, 0u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE);
+  const uint8_t wide[2] = {0u, 0u};
+  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U16, wide, 2u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE);
+}
+
+void testSchemaModulePathsHaveOnlyTheirOperation(void) {
   const uint8_t value = 1u;
-  request(APISERVICE_KIND_SET, "meta.schema_modules", APISERVICE_TYPE_U8, &value, 1u);
+  request(APISERVICE_KIND_SET, "meta.schema_module_count", APISERVICE_TYPE_U8, &value, 1u);
   assertError(APISERVICE_ERROR_OPERATION_NOT_SUPPORTED);
-  request(APISERVICE_KIND_CMD, "meta.schema_modules", -1, NULL, 0u);
+  request(APISERVICE_KIND_CMD, "meta.schema_module_count", -1, NULL, 0u);
   assertError(APISERVICE_ERROR_UNKNOWN_PATH);
+  request(APISERVICE_KIND_GET, "meta.schema_module", -1, NULL, 0u);
+  assertError(APISERVICE_ERROR_UNKNOWN_PATH);
+  // The old table is gone.
+  request(APISERVICE_KIND_GET, "meta.schema_modules", -1, NULL, 0u);
+  assertError(APISERVICE_ERROR_UNKNOWN_PATH);
+}
+
+// ---- Trust ----
+
+void testHandlersSeeTheTrustOfTheRequest(void) {
+  requestTrusted = false;
+  request(APISERVICE_KIND_CMD, "test.ping", -1, NULL, 0u);
+  assertOk();
+  TEST_ASSERT_FALSE(lastArgument.trusted);
+  requestTrusted = true;
+  request(APISERVICE_KIND_CMD, "test.ping", -1, NULL, 0u);
+  assertOk();
+  TEST_ASSERT_TRUE(lastArgument.trusted);
+}
+
+void testEndpointGivesTheFlagsOfItsNamespaces(void) {
+  const ApiserviceEndpoint *endpoint = apiserviceLocalEndpoint();
+  uint8_t flags = 0xffu;
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"secure.value", 12u,
+                                               &flags));
+  TEST_ASSERT_EQUAL_HEX8(APISERVICE_CONTRACT_TRUSTED_WRITE, flags);
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"test.level", 10u,
+                                               &flags));
+  TEST_ASSERT_EQUAL_HEX8(0u, flags);
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"meta.schema_module",
+                                               18u, &flags));
+  TEST_ASSERT_EQUAL_HEX8(0u, flags);
+  // "secur" is not the namespace "secure".
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"secur.value", 11u,
+                                               &flags));
+  TEST_ASSERT_EQUAL_HEX8(0u, flags);
 }
 
 // ---- Operations ----
@@ -417,6 +530,73 @@ void testRequestThroughTheRouterIsAnswered(void) {
   TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, buffer, sizeof(expected));
 }
 
+/** Submit [kind, 7, path] and, when value is not NULL, a u8 TLV. */
+static void submitThroughRouter(uint8_t kind, const char *path, const uint8_t *value,
+                                bool trusted, Completion *completion, uint8_t *buffer,
+                                size_t capacity) {
+  size_t at = 0u;
+  buffer[at++] = kind;
+  buffer[at++] = 7u;
+  buffer[at++] = (uint8_t)strlen(path);
+  memcpy(&buffer[at], path, strlen(path));
+  at += strlen(path);
+  if (value != NULL) {
+    buffer[at++] = APISERVICE_TYPE_U8;
+    buffer[at++] = 1u;
+    buffer[at++] = *value;
+  }
+  memset(completion, 0, sizeof(*completion));
+  static ApiserviceRequest req;
+  memset(&req, 0, sizeof(req));
+  req.response = buffer;
+  req.responseCapacity = capacity;
+  req.complete = recordComplete;
+  req.user = completion;
+  req.trusted = trusted;
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(apiserviceLocalEndpoint(), &req, buffer, at));
+  TEST_ASSERT_EQUAL_UINT(1u, completion->calls);
+  TEST_ASSERT_EQUAL(0, completion->status);
+}
+
+void testUntrustedWriteToATrustedWriteModuleIsDenied(void) {
+  uint8_t buffer[64];
+  Completion completion;
+  const uint8_t value = 9u;
+  submitThroughRouter(APISERVICE_KIND_SET, "secure.value", &value, false, &completion,
+                      buffer, sizeof(buffer));
+  TEST_ASSERT_EQUAL_HEX8(0x82, buffer[0]);
+  TEST_ASSERT_EQUAL_HEX8(7u, buffer[1]);
+  TEST_ASSERT_EQUAL_HEX8(APISERVICE_ERROR_ACCESS_DENIED, buffer[2]);
+  submitThroughRouter(APISERVICE_KIND_CMD, "secure.go", NULL, false, &completion,
+                      buffer, sizeof(buffer));
+  TEST_ASSERT_EQUAL_HEX8(APISERVICE_ERROR_ACCESS_DENIED, buffer[2]);
+  TEST_ASSERT_EQUAL_UINT(0u, secureCalls);
+  TEST_ASSERT_EQUAL_UINT8(0u, secret);
+
+  // Reading stays open, and a trusted request may write.
+  submitThroughRouter(APISERVICE_KIND_GET, "secure.value", NULL, false, &completion,
+                      buffer, sizeof(buffer));
+  TEST_ASSERT_EQUAL_HEX8(0x81, buffer[0]);
+  submitThroughRouter(APISERVICE_KIND_SET, "secure.value", &value, true, &completion,
+                      buffer, sizeof(buffer));
+  TEST_ASSERT_EQUAL_HEX8(0x80, buffer[0]);
+  TEST_ASSERT_EQUAL_UINT8(9u, secret);
+}
+
+void testUntrustedWriteToOtherModulesPasses(void) {
+  uint8_t buffer[64];
+  Completion completion;
+  const uint8_t value = 4u;
+  submitThroughRouter(APISERVICE_KIND_SET, "test.level", &value, false, &completion,
+                      buffer, sizeof(buffer));
+  TEST_ASSERT_EQUAL_HEX8(0x80, buffer[0]);
+  TEST_ASSERT_EQUAL_UINT8(4u, level);
+  const uint8_t index = 1u;
+  submitThroughRouter(APISERVICE_KIND_CMD, "meta.schema_module", &index, false, &completion,
+                      buffer, sizeof(buffer));
+  TEST_ASSERT_EQUAL_HEX8(0x81, buffer[0]);
+}
+
 void testServedRequestAndResponseAreCleared(void) {
   // A SET carries a value, and the VALUE of a GET another: neither stays in
   // the local endpoint's buffers once the originator has the response.
@@ -462,6 +642,7 @@ void testStartAndPollsAtTheirPeriod(void) {
 void testDispatchIntoATooSmallBufferAnswersNothing(void) {
   const uint8_t message[] = {APISERVICE_KIND_GET, 0x42, 1u, 'x'};
   uint8_t small[3] = {0xee, 0xee, 0xee};
-  TEST_ASSERT_EQUAL_UINT(0u, apiserviceLocalDispatch(message, sizeof(message), small, sizeof(small)));
+  TEST_ASSERT_EQUAL_UINT(0u, apiserviceLocalDispatch(message, sizeof(message), true, small,
+                                                      sizeof(small)));
   TEST_ASSERT_EQUAL_HEX8(0xee, small[0]);
 }

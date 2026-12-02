@@ -52,10 +52,12 @@
 /** Bytes before the data of a VALUE response, and of an ERROR detail. */
 #define RESPONSE_HEADER 4u
 
-#define META_SCHEMA_MODULES "meta.schema_modules"
+#define META_SCHEMA_MODULE_COUNT "meta.schema_module_count"
+#define META_SCHEMA_MODULE "meta.schema_module"
 
 typedef struct {
   bool used;                        ///< Written in a critical section.
+  bool trusted;                     ///< Of the request.
   ApiserviceRequest *request;
   uint16_t length;
   uint8_t message[APISERVICE_LOCAL_MAX_MESSAGE];
@@ -68,10 +70,13 @@ static bool isInit;
 static bool isReady(const ApiserviceEndpoint *endpoint);
 static int submit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *request,
                   const uint8_t *message, size_t length);
+static bool namespaceFlags(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
+                           size_t length, uint8_t *flags);
 
 static const ApiserviceEndpointOps ops = {
   .isReady = isReady,
   .submit = submit,
+  .namespaceFlags = namespaceFlags,
 };
 
 static ApiserviceEndpoint endpoint = {
@@ -148,7 +153,7 @@ int apiserviceLocalModuleRegister(ApiserviceLocalModule *module)
       return EEXIST;
     }
   }
-  // Appended, so meta.schema_modules lists the modules in registration order.
+  // Appended, so meta.schema_module lists the modules in registration order.
   module->next = NULL;
   ApiserviceLocalModule **tail = &moduleHead;
   while (*tail != NULL) {
@@ -158,36 +163,63 @@ int apiserviceLocalModuleRegister(ApiserviceLocalModule *module)
   return 0;
 }
 
-/** meta.schema_modules: count, then [ns_len, ns, id_len, id, major, minor] per module. */
-static uint8_t getSchemaModules(ApiserviceLocalReply *reply)
+static uint8_t moduleCount(void)
 {
-  size_t at = 1u;
   uint8_t count = 0u;
   for (const ApiserviceLocalModule *module = moduleHead; module != NULL; module = module->next) {
-    const size_t nsLength = strlen(module->ns);
-    const size_t idLength = strlen(module->contract);
-    if (nsLength > UINT8_MAX || idLength > UINT8_MAX ||
-        at + 1u + nsLength + 1u + idLength + 2u > reply->capacity) {
-      return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
-                                       "schema modules too large");
-    }
-    reply->data[at++] = (uint8_t)nsLength;
-    memcpy(&reply->data[at], module->ns, nsLength);
-    at += nsLength;
-    reply->data[at++] = (uint8_t)idLength;
-    memcpy(&reply->data[at], module->contract, idLength);
-    at += idLength;
-    reply->data[at++] = module->major;
-    reply->data[at++] = module->minor;
     count++;
   }
-  reply->data[0] = count;
+  return count;
+}
+
+/** meta.schema_module_count: the number of modules, u8. */
+static uint8_t getSchemaModuleCount(ApiserviceLocalReply *reply)
+{
+  const uint8_t count = moduleCount();
+  return apiserviceLocalReplyValue(reply, APISERVICE_TYPE_U8, &count, sizeof(count));
+}
+
+/**
+ * meta.schema_module <u8 index>: one module, as bytes
+ * [ns_len, ns, id_len, id, major, minor, flags].
+ */
+static uint8_t cmdSchemaModule(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
+{
+  if (!argument->present || argument->type != APISERVICE_TYPE_U8) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
+                                     "expected u8 index");
+  }
+  const ApiserviceLocalModule *module = moduleHead;
+  for (uint8_t i = 0u; module != NULL && i < argument->data[0]; i++) {
+    module = module->next;
+  }
+  if (module == NULL) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
+                                     "index out of range");
+  }
+  const size_t nsLength = strlen(module->ns);
+  const size_t idLength = strlen(module->contract);
+  if (nsLength > UINT8_MAX || idLength > UINT8_MAX ||
+      1u + nsLength + 1u + idLength + 3u > reply->capacity) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
+                                     "schema module too large");
+  }
+  size_t at = 0u;
+  reply->data[at++] = (uint8_t)nsLength;
+  memcpy(&reply->data[at], module->ns, nsLength);
+  at += nsLength;
+  reply->data[at++] = (uint8_t)idLength;
+  memcpy(&reply->data[at], module->contract, idLength);
+  at += idLength;
+  reply->data[at++] = module->major;
+  reply->data[at++] = module->minor;
+  reply->data[at++] = module->flags;
   return apiserviceLocalReplySetValue(reply, APISERVICE_TYPE_BYTES, (uint8_t)at);
 }
 
-static const ApiserviceLocalPath schemaModulesPath = {
-  .name = META_SCHEMA_MODULES,
-  .get = getSchemaModules,
+static const ApiserviceLocalPath metaPaths[] = {
+  {.name = META_SCHEMA_MODULE_COUNT, .get = getSchemaModuleCount},
+  {.name = META_SCHEMA_MODULE, .command = cmdSchemaModule},
 };
 
 /** True when path[0..length) is "<ns>.<name>". */
@@ -203,9 +235,11 @@ static bool pathMatches(const uint8_t *path, size_t length, const char *ns,
 
 static const ApiserviceLocalPath *findPath(const uint8_t *path, size_t length)
 {
-  if (length == strlen(META_SCHEMA_MODULES) &&
-      memcmp(path, META_SCHEMA_MODULES, length) == 0) {
-    return &schemaModulesPath;
+  for (size_t i = 0u; i < sizeof(metaPaths) / sizeof(metaPaths[0]); i++) {
+    if (length == strlen(metaPaths[i].name) &&
+        memcmp(path, metaPaths[i].name, length) == 0) {
+      return &metaPaths[i];
+    }
   }
   for (const ApiserviceLocalModule *module = moduleHead; module != NULL; module = module->next) {
     for (uint8_t i = 0u; i < module->pathCount; i++) {
@@ -237,7 +271,8 @@ static uint8_t checkValue(const ApiserviceLocalValue *value, ApiserviceLocalRepl
   return 0u;
 }
 
-static uint8_t handle(const uint8_t *message, size_t length, ApiserviceLocalReply *reply)
+static uint8_t handle(const uint8_t *message, size_t length, bool trusted,
+                     ApiserviceLocalReply *reply)
 {
   if (length < 2u) {
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_MALFORMED_MESSAGE,
@@ -258,7 +293,7 @@ static uint8_t handle(const uint8_t *message, size_t length, ApiserviceLocalRepl
   const uint8_t *rest = &path[pathLength];
   const size_t restLength = length - 3u - pathLength;
 
-  ApiserviceLocalValue value = {0};
+  ApiserviceLocalValue value = {.trusted = trusted};
   if (restLength > 0u) {
     if (kind == APISERVICE_KIND_GET) {
       return apiserviceLocalReplyError(reply, APISERVICE_ERROR_MALFORMED_MESSAGE,
@@ -304,7 +339,7 @@ static uint8_t handle(const uint8_t *message, size_t length, ApiserviceLocalRepl
   }
 }
 
-size_t apiserviceLocalDispatch(const uint8_t *message, size_t length,
+size_t apiserviceLocalDispatch(const uint8_t *message, size_t length, bool trusted,
                                uint8_t *out, size_t capacity)
 {
   if (capacity < RESPONSE_HEADER) {
@@ -319,7 +354,7 @@ size_t apiserviceLocalDispatch(const uint8_t *message, size_t length,
     .data = &out[RESPONSE_HEADER],
     .capacity = (uint8_t)room,
   };
-  const uint8_t error = handle(message, length, &reply);
+  const uint8_t error = handle(message, length, trusted, &reply);
 
   out[1] = requestId;
   if (error != 0u) {
@@ -352,10 +387,25 @@ static bool isReady(const ApiserviceEndpoint *ep)
   return true;
 }
 
+/** The registered modules are the contracts; meta has no flags. */
+static bool namespaceFlags(const ApiserviceEndpoint *ep, const uint8_t *ns,
+                           size_t length, uint8_t *flags)
+{
+  (void)ep;
+  *flags = 0u;
+  for (const ApiserviceLocalModule *module = moduleHead; module != NULL; module = module->next) {
+    if (strlen(module->ns) == length && memcmp(module->ns, ns, length) == 0) {
+      *flags = module->flags;
+      break;
+    }
+  }
+  return true;
+}
+
 static void serve(uint8_t index)
 {
   requestSlot_t *slot = &requestSlots[index];
-  const size_t length = apiserviceLocalDispatch(slot->message, slot->length,
+  const size_t length = apiserviceLocalDispatch(slot->message, slot->length, slot->trusted,
                                                 response, sizeof(response));
   ApiserviceRequest *request = slot->request;
   // Requests and responses may carry secret values: clear them once used.
@@ -392,6 +442,7 @@ static int submit(const ApiserviceEndpoint *ep, ApiserviceRequest *request,
   // The slot is ours now: copy outside the critical section.
   requestSlot_t *slot = &requestSlots[index];
   slot->request = request;
+  slot->trusted = request->trusted;
   slot->length = (uint16_t)length;
   memcpy(slot->message, message, length);
 #ifdef UNIT_TEST_MODE

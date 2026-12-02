@@ -41,9 +41,9 @@
  * write, without holding up the router's other endpoints or the CRTP bridge.
  *
  * Firmware modules add paths by registering an ApiserviceLocalModule: a
- * namespace, the service contract it implements (listed in
- * `meta.schema_modules`) and a table of paths. A module can also ask for
- * periodic work in the local task.
+ * namespace, the service contract it implements (listed by
+ * `meta.schema_module_count` and `meta.schema_module`) and a table of paths.
+ * A module can also ask for periodic work in the local task.
  */
 
 #define APISERVICE_LOCAL_ENDPOINT_PATH "cf:stm32"
@@ -52,6 +52,11 @@
 
 /** The argument of a SET or CMD. */
 typedef struct {
+  /**
+   * The request comes from a trusted link, or from the firmware itself
+   * (ApiserviceRequest.trusted). Set also when present is false.
+   */
+  bool trusted;
   bool present;            ///< False for a CMD without argument.
   uint8_t type;            ///< APISERVICE_TYPE_*, known and of a valid length.
   uint8_t length;
@@ -106,6 +111,11 @@ struct ApiserviceLocalModule {
   const char *contract;             ///< Caller: contract ID, e.g. "bitcraze.storage".
   uint8_t major;                    ///< Caller: contract version.
   uint8_t minor;
+  /**
+   * Caller: APISERVICE_CONTRACT_* flags. With TRUSTED_WRITE, the router
+   * refuses the module's SET and CMD from untrusted links.
+   */
+  uint8_t flags;
   const ApiserviceLocalPath *paths; ///< Caller.
   uint8_t pathCount;                ///< Caller.
   /** Caller, optional: run once in the local task after systemStart(). */
@@ -151,12 +161,12 @@ uint8_t apiserviceLocalReplyError(ApiserviceLocalReply *reply, uint8_t code,
 
 /**
  * Answer one API Service request: parse it, find the path and call its
- * handler. Local task only.
+ * handler, telling it whether the request is trusted. Local task only.
  *
  * @return the response length in response, at least 2; 0 when capacity is
  *         below 4.
  */
-size_t apiserviceLocalDispatch(const uint8_t *message, size_t length,
+size_t apiserviceLocalDispatch(const uint8_t *message, size_t length, bool trusted,
                                uint8_t *response, size_t capacity);
 
 #ifdef UNIT_TEST_MODE
