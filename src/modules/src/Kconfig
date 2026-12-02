@@ -386,28 +386,38 @@ config APISERVICE_STORAGE
 config APISERVICE_STORAGE_MAX_SCRIPT
     int "Largest script, in bytes of steps"
     depends on APISERVICE_STORAGE
-    range 16 208
-    default 180
+    range 16 2048
+    default 1024
     help
-        Largest steps size of one script. The whole storage.write must also
-        fit a 256-byte API Service message, the message size of cf:stm32 and
-        the smallest CRTP_APISERVICE_MAX_MESSAGE with API storage: 18 bytes
-        of CMD overhead, the script_id (3 bytes, the target path of up to 27
-        bytes and the name of up to 31 bytes), then the steps. The range
-        keeps a default script (empty name) of this size within the message
-        on any target path; a script with a long name has less room. Clients
-        check it when they record a script.
+        Largest steps size of one script, reported as storage.max_script.
+        A script larger than one API Service message is written in chunks,
+        and read in pages; the firmware never holds a whole script in RAM.
+        Must not exceed APISERVICE_STORAGE_BYTES. Clients check it when
+        they record a script.
+
+config APISERVICE_STORAGE_MAX_STEPS
+    int "Most steps in one script"
+    depends on APISERVICE_STORAGE
+    range 1 47
+    default 40
+    help
+        Most steps in one script, reported as storage.max_steps. The results
+        of a run take 2 bytes of RAM per step and script. 47 is the most
+        whose results group fits one 256-byte response.
 
 config APISERVICE_STORAGE_BYTES
     int "Storage budget, in bytes"
     depends on APISERVICE_STORAGE
-    range 256 4096
-    default 1024
+    range APISERVICE_STORAGE_MAX_SCRIPT 4096
+    default 2048
     help
-        Bytes of persistent storage all scripts may take. A script takes
+        Bytes of persistent storage all scripts may take, at least
+        APISERVICE_STORAGE_MAX_SCRIPT. A script takes
         its script_id plus its steps, plus 8 or 9 bytes of kve header and
         key. The persistent storage is 7 kB, shared with the parameters and
-        the Lighthouse system.
+        the Lighthouse system. While a script is rewritten in chunks, the
+        old and the new script are both stored until the commit: allow for
+        up to APISERVICE_STORAGE_MAX_SCRIPT more bytes then.
 
 config APISERVICE_STORAGE_MAX_SCRIPTS
     int "Number of scripts"
@@ -446,5 +456,15 @@ config APISERVICE_STORAGE_BUSY_TIMEOUT_MS
         A step answered BUSY is retried, but never sent later than this
         time after its first send; its last answer is then its result, and
         a BUSY fails the step. 0 turns the retries off.
+
+config APISERVICE_STORAGE_WRITE_TIMEOUT_MS
+    int "Idle time that ends a write session, in ms"
+    depends on APISERVICE_STORAGE
+    range 1000 60000
+    default 10000
+    help
+        A write session (storage.write_begin, write_chunk, write_commit)
+        that gets no request for this long is aborted, and the new script
+        is dropped. Time the store spends running scripts does not count.
 
 endmenu

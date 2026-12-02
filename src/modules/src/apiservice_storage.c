@@ -25,13 +25,17 @@
  * to an endpoint each time it comes up.
  *
  * Each script lives in a slot, stored under the key "aps/<n>" as one blob,
- * [script_id, steps]: exactly the argument of the storage.write that wrote
- * it, put with one storageStore(). The store treats a put as atomic; making
- * kve power-safe is not its job.
+ * [script_id, steps], written with the streamed store: storageStreamBegin(),
+ * storageStreamWrite() and storageStreamCommit(). A one-shot storage.write
+ * writes the whole blob at once; a write session writes it a chunk at a
+ * time. Either way the old script stays live until the commit, and a failed
+ * write keeps it. The store treats a commit as atomic; making kve power-safe
+ * is not its job.
  *
  * The index of the scripts stays in RAM; the steps are read from the storage
- * when needed. Buffers that held steps are cleared after use, as steps may
- * carry secret values.
+ * when needed, a window at a time, so no buffer holds a whole script.
+ * Buffers that held steps are cleared after use, as steps may carry secret
+ * values.
  */
 
 #include "apiservice_storage.h"
@@ -62,10 +66,13 @@
 #endif
 
 #ifndef CONFIG_APISERVICE_STORAGE_MAX_SCRIPT
-#define CONFIG_APISERVICE_STORAGE_MAX_SCRIPT 180
+#define CONFIG_APISERVICE_STORAGE_MAX_SCRIPT 1024
+#endif
+#ifndef CONFIG_APISERVICE_STORAGE_MAX_STEPS
+#define CONFIG_APISERVICE_STORAGE_MAX_STEPS 40
 #endif
 #ifndef CONFIG_APISERVICE_STORAGE_BYTES
-#define CONFIG_APISERVICE_STORAGE_BYTES 1024
+#define CONFIG_APISERVICE_STORAGE_BYTES 2048
 #endif
 #ifndef CONFIG_APISERVICE_STORAGE_MAX_SCRIPTS
 #define CONFIG_APISERVICE_STORAGE_MAX_SCRIPTS 8
@@ -79,8 +86,12 @@
 #ifndef CONFIG_APISERVICE_STORAGE_BUSY_TIMEOUT_MS
 #define CONFIG_APISERVICE_STORAGE_BUSY_TIMEOUT_MS 3000
 #endif
+#ifndef CONFIG_APISERVICE_STORAGE_WRITE_TIMEOUT_MS
+#define CONFIG_APISERVICE_STORAGE_WRITE_TIMEOUT_MS 10000
+#endif
 
 #define MAX_SCRIPT CONFIG_APISERVICE_STORAGE_MAX_SCRIPT
+#define MAX_STEPS CONFIG_APISERVICE_STORAGE_MAX_STEPS
 #define BUDGET CONFIG_APISERVICE_STORAGE_BYTES
 #define MAX_SCRIPTS CONFIG_APISERVICE_STORAGE_MAX_SCRIPTS
 
@@ -102,30 +113,42 @@
 #define BUSY_TIMEOUT_MS CONFIG_APISERVICE_STORAGE_BUSY_TIMEOUT_MS
 
 #define CONTRACT_MAJOR 0u
-#define CONTRACT_MINOR 1u
+#define CONTRACT_MINOR 2u
+
+/**
+ * A write session not used for this long is aborted. Time the store spends
+ * running scripts does not count: see touchSession().
+ */
+#define WRITE_TIMEOUT_MS CONFIG_APISERVICE_STORAGE_WRITE_TIMEOUT_MS
 
 /** script_id: [target_type, path_len, path, name_len, name]. */
 #define TARGET_ENDPOINT 0x00u
 #define TARGET_CONTRACT 0x01u
 #define NAME_MAX_LENGTH 31u
 #define SCRIPT_ID_MAX (3u + APISERVICE_ENDPOINT_PATH_MAX_LENGTH + NAME_MAX_LENGTH)
-/** script_id of a default script (empty name) on the longest target path. */
-#define DEFAULT_SCRIPT_ID_MAX (3u + APISERVICE_ENDPOINT_PATH_MAX_LENGTH)
+/** Shortest script_id: a 1-byte path and the empty name. */
+#define SCRIPT_ID_MIN 4u
 /**
  * A storage.write request around its [script_id, steps]: kind, request_id,
  * path_len, "storage.write", TLV type and len.
  */
 #define WRITE_OVERHEAD (3u + 13u + APISERVICE_TLV_HEADER)
+/** The largest step a storage.write can carry, its len byte included. */
+#define WRITE_STEP_MAX (APISERVICE_LOCAL_MAX_MESSAGE - WRITE_OVERHEAD - SCRIPT_ID_MIN)
+/**
+ * A storage.write_chunk request around its steps: kind, request_id,
+ * path_len, "storage.write_chunk", TLV type and len, session u8, offset u16.
+ */
+#define CHUNK_OVERHEAD (3u + 19u + APISERVICE_TLV_HEADER + 3u)
 
-/** Smallest step: len, kind, flags, path_len and a 1-byte path. */
-#define STEP_MIN 5u
-#define MAX_STEPS (MAX_SCRIPT / STEP_MIN)
 /** Bytes of a step before its path: len, kind, flags, path_len. */
 #define STEP_HEADER 4u
 #define STEP_FLAG_SECRET 0x01u
 
 #define CRC_SIZE 4u
 #define BLOB_MAX (SCRIPT_ID_MAX + MAX_SCRIPT)
+/** Holds the largest step, its len byte included, and the largest script_id. */
+#define WINDOW_SIZE 256u
 /** kve's item header: full_length u16, key_length u8. The key follows it. */
 #define KVE_ITEM_HEADER 3u
 
@@ -139,17 +162,21 @@
 #define RESPONSE_DATA_MAX (APISERVICE_LOCAL_MAX_MESSAGE - 4u)
 
 /**
- * The whole storage.write must fit a request: a long name leaves less room
- * for the steps, but a default script of MAX_SCRIPT bytes always fits. The
- * CRTP bridge carries the same messages: Kconfig keeps its
+ * A paged storage.read answers at least one step: the largest step that a
+ * storage.write or a storage.write_chunk can carry fits a page. The CRTP
+ * bridge carries the same messages: Kconfig keeps its
  * CRTP_APISERVICE_MAX_MESSAGE at 256 bytes or more when API storage is built.
  */
-_Static_assert(WRITE_OVERHEAD + DEFAULT_SCRIPT_ID_MAX + MAX_SCRIPT <= APISERVICE_LOCAL_MAX_MESSAGE,
-               "a default script of MAX_SCRIPT bytes must fit a storage.write");
-/** storage.read and storage.results answer one script whole. */
-_Static_assert(CRC_SIZE + MAX_SCRIPT <= RESPONSE_DATA_MAX, "storage.read must fit a response");
+_Static_assert(CRC_SIZE + WRITE_STEP_MAX <= RESPONSE_DATA_MAX, "a step must fit a read page");
+_Static_assert(CHUNK_OVERHEAD >= WRITE_OVERHEAD + SCRIPT_ID_MIN,
+               "a chunk carries no larger step than a storage.write");
+/** storage.results answers one script's results whole. */
 _Static_assert(SCRIPT_ID_MAX + 1u + MAX_STEPS * RESULT_RECORD <= RESPONSE_DATA_MAX,
                "a results group must fit a response");
+_Static_assert(MAX_STEPS <= UINT8_MAX, "step indexes are u8");
+_Static_assert(MAX_SCRIPT <= BUDGET, "a script of MAX_SCRIPT bytes must fit the budget");
+_Static_assert(SCRIPT_ID_MAX <= WINDOW_SIZE && UINT8_MAX + 1u <= WINDOW_SIZE,
+               "the window holds a script_id and a step");
 
 #define KEY_PREFIX "aps/"
 /** "aps/<n>", n up to two digits, and its terminator. */
@@ -203,8 +230,27 @@ static slot_t slots[MAX_SCRIPTS];
 /** One bit per endpoint ID: ready at the last poll. */
 static uint32_t wasReady[(APISERVICE_ENDPOINT_MAX + 31u) / 32u];
 
-/** A copy read from or written to the storage. */
-static uint8_t blob[BLOB_MAX + 1u];
+/** Part of a blob, read from the storage. */
+static uint8_t window[WINDOW_SIZE];
+
+/** The write session, at most one; token 0 when there is none. */
+typedef struct {
+  uint8_t token;
+  slot_t *slot;
+  const ApiserviceEndpoint *endpoint;
+  uint8_t idLength;
+  uint8_t id[SCRIPT_ID_MAX];
+  uint16_t size;                ///< Of the steps, as write_begin declared it.
+  uint16_t received;            ///< Bytes of steps written so far.
+  uint8_t stepCount;
+  uint16_t publishedLength;
+  crc32Context_t publishedCrc;  ///< Of the steps as storage.read returns them.
+  crc32Context_t rawCrc;        ///< Of the steps as received.
+  uint32_t lastActivityMs;
+} session_t;
+
+static session_t session;
+static uint8_t lastToken;
 
 /** The step in flight. Its state is shared with the provider's task. */
 static ApiserviceRequest stepRequest;
@@ -239,9 +285,9 @@ static SemaphoreHandle_t stepDone;
 static StaticSemaphore_t stepDoneBuffer;
 #endif
 
-static void wipeBlob(void)
+static void wipeWindow(void)
 {
-  memset(blob, 0, sizeof(blob));
+  memset(window, 0, sizeof(window));
 }
 
 // ---- Encodings ----
@@ -407,18 +453,25 @@ static bool parseStep(const uint8_t *steps, size_t length, size_t *at, step_t *s
   return true;
 }
 
-/** Check all the steps. @return the step count, or 0 with *detail set. */
-static uint8_t checkSteps(const uint8_t *steps, size_t length, const char **detail)
+/**
+ * Check all the steps, which must not take the count over MAX_STEPS.
+ * @return the step count, or 0 with *detail set.
+ */
+static uint8_t checkSteps(const uint8_t *steps, size_t length, uint8_t count,
+                          const char **detail)
 {
   if (length == 0u) {
     *detail = "no steps";
     return 0u;
   }
-  uint8_t count = 0u;
   size_t at = 0u;
   while (at < length) {
     step_t step;
     if (!parseStep(steps, length, &at, &step, detail)) {
+      return 0u;
+    }
+    if (count >= MAX_STEPS) {
+      *detail = "too many steps";
       return 0u;
     }
     count++;
@@ -450,11 +503,36 @@ static size_t publishStep(const uint8_t *raw, const step_t *step, uint8_t *out)
   return 1u + keep + APISERVICE_TLV_HEADER;
 }
 
+/** Size of a step as publishStep() writes it. */
+static size_t publishedSize(const step_t *step)
+{
+  return isMasked(step) ? 1u + 3u + step->pathLength + APISERVICE_TLV_HEADER
+                        : 1u + step->requestLength;
+}
+
+/**
+ * Add a step, raw from its len byte, to the CRC-32 of the steps as
+ * publishStep() writes them. @return its published size.
+ */
+static size_t publishedUpdate(crc32Context_t *context, const uint8_t *raw, const step_t *step)
+{
+  static const uint8_t nullValue[APISERVICE_TLV_HEADER] = {APISERVICE_TYPE_NULL, 0u};
+  if (isMasked(step)) {
+    const size_t keep = 3u + step->pathLength;
+    const uint8_t len = (uint8_t)(keep + APISERVICE_TLV_HEADER);
+    crc32Update(context, &len, 1u);
+    crc32Update(context, step->request, keep);
+    crc32Update(context, nullValue, sizeof(nullValue));
+  } else {
+    crc32Update(context, raw, 1u + step->requestLength);
+  }
+  return publishedSize(step);
+}
+
 /** CRC-32 and size of the steps as publishStep() writes them. */
 static void publishedDigest(const uint8_t *steps, size_t length, uint32_t *crc,
                             uint16_t *size)
 {
-  static const uint8_t nullValue[APISERVICE_TLV_HEADER] = {APISERVICE_TYPE_NULL, 0u};
   crc32Context_t context;
   crc32ContextInit(&context);
   size_t total = 0u;
@@ -465,17 +543,7 @@ static void publishedDigest(const uint8_t *steps, size_t length, uint32_t *crc,
     const char *detail;
     // Checked before: cannot fail.
     (void)parseStep(steps, length, &at, &step, &detail);
-    if (isMasked(&step)) {
-      const size_t keep = 3u + step.pathLength;
-      const uint8_t len = (uint8_t)(keep + APISERVICE_TLV_HEADER);
-      crc32Update(&context, &len, 1u);
-      crc32Update(&context, step.request, keep);
-      crc32Update(&context, nullValue, sizeof(nullValue));
-      total += 1u + len;
-    } else {
-      crc32Update(&context, &steps[start], at - start);
-      total += at - start;
-    }
+    total += publishedUpdate(&context, &steps[start], &step);
   }
   *crc = crc32Out(&context);
   *size = (uint16_t)total;
@@ -563,13 +631,32 @@ static uint32_t blobCost(const slot_t *slot, size_t size)
   return size == 0u ? 0u : (uint32_t)(KVE_ITEM_HEADER + keyLength(slot) + size);
 }
 
+/**
+ * Budget the scripts take. A write session counts with the size it
+ * declared, in place of the script it replaces.
+ */
 static uint32_t usedBytes(void)
 {
   uint32_t used = 0u;
   for (uint8_t i = 0u; i < MAX_SCRIPTS; i++) {
-    used += blobCost(&slots[i], slots[i].blobSize);
+    if (session.token != 0u && session.slot == &slots[i]) {
+      used += blobCost(&slots[i], (size_t)session.idLength + session.size);
+    } else {
+      used += blobCost(&slots[i], slots[i].blobSize);
+    }
   }
   return used;
+}
+
+/** A slot for a new script: not used, and not taken by the write session. */
+static slot_t *freeSlot(void)
+{
+  for (uint8_t i = 0u; i < MAX_SCRIPTS; i++) {
+    if (!slots[i].used && !(session.token != 0u && session.slot == &slots[i])) {
+      return &slots[i];
+    }
+  }
+  return NULL;
 }
 
 // ---- Storage ----
@@ -592,6 +679,7 @@ typedef struct {
   bool valid;
   uint16_t size;
   uint8_t idLength;
+  uint8_t id[SCRIPT_ID_MAX];
   uint16_t stepsLength;
   uint8_t stepCount;
   uint32_t publishedCrc;
@@ -606,34 +694,112 @@ static bool targetsLocalEndpoint(const scriptId_t *id)
          memcmp(id->path, APISERVICE_LOCAL_ENDPOINT_PATH, length) == 0;
 }
 
-/** Read a slot's blob into blob and check it. */
+/**
+ * Reads a slot's blob through window, a step at a time. One fetch brings
+ * every whole step that fits the window, so a script takes a few fetches,
+ * each a walk of the kve table, not one per step.
+ */
+typedef struct {
+  char key[KEY_LENGTH];
+  size_t end;            ///< Size of the blob.
+  size_t windowAt;       ///< Blob offset of window[0].
+  size_t windowLength;
+  size_t at;             ///< Blob offset of the next step.
+} reader_t;
+
+/** Fill the window from blob offset at. False when the storage has less. */
+static bool fetchWindow(reader_t *reader, size_t at)
+{
+  const size_t left = reader->end - at;
+  const size_t length = left < sizeof(window) ? left : sizeof(window);
+  reader->windowAt = at;
+  reader->windowLength = storageFetchAt(reader->key, at, window, length);
+  return reader->windowLength == length;
+}
+
+/** Start reading a blob of size bytes: the window holds its start. */
+static bool readerStart(reader_t *reader, const slot_t *slot, size_t size)
+{
+  makeKey(reader->key, slot);
+  reader->end = size;
+  reader->at = 0u;
+  return fetchWindow(reader, 0u);
+}
+
+static bool readerDone(const reader_t *reader)
+{
+  return reader->at >= reader->end;
+}
+
+/**
+ * Parse the next step. *raw is the step from its len byte, in the window:
+ * valid until the next call.
+ * @return false with *detail set when it cannot be read or does not parse.
+ */
+static bool readerNext(reader_t *reader, step_t *step, const uint8_t **raw,
+                       const char **detail)
+{
+  size_t start = reader->at - reader->windowAt;
+  if (start >= reader->windowLength || start + 1u + window[start] > reader->windowLength) {
+    // Cut by the end of the window: fetch from it.
+    if (!fetchWindow(reader, reader->at)) {
+      *detail = "storage read failed";
+      return false;
+    }
+    start = 0u;
+  }
+  size_t next = start;
+  if (!parseStep(window, reader->windowLength, &next, step, detail)) {
+    return false;
+  }
+  *raw = &window[start];
+  reader->at += next - start;
+  return true;
+}
+
+/** Read a slot's blob and check it. The caller wipes the window. */
 static void readBlob(const slot_t *slot, blobInfo_t *info)
 {
   char key[KEY_LENGTH];
   makeKey(key, slot);
   memset(info, 0, sizeof(*info));
-  // One byte more than a valid blob can take, to see a blob too large.
-  const size_t length = storageFetch(key, blob, sizeof(blob));
-  info->size = (uint16_t)length;
-  if (length > BLOB_MAX) {
+  size_t size = 0u;
+  if (!storageGetSize(key, &size)) {
+    return;
+  }
+  info->size = size > UINT16_MAX ? UINT16_MAX : (uint16_t)size;
+  reader_t reader;
+  if (size > BLOB_MAX || !readerStart(&reader, slot, size)) {
     return;
   }
   scriptId_t id;
   const char *detail;
-  const size_t idLength = parseScriptId(blob, length, &id, &detail);
-  if (idLength == 0u || length - idLength > MAX_SCRIPT || targetsLocalEndpoint(&id)) {
+  const size_t idLength = parseScriptId(window, reader.windowLength, &id, &detail);
+  if (idLength == 0u || idLength == size || size - idLength > MAX_SCRIPT ||
+      targetsLocalEndpoint(&id)) {
     return;
   }
-  const uint8_t stepCount = checkSteps(&blob[idLength], length - idLength, &detail);
-  if (stepCount == 0u) {
-    return;
+  memcpy(info->id, window, idLength);
+  reader.at = idLength;
+  crc32Context_t context;
+  crc32ContextInit(&context);
+  size_t published = 0u;
+  uint8_t count = 0u;
+  while (!readerDone(&reader)) {
+    step_t step;
+    const uint8_t *raw;
+    if (count >= MAX_STEPS || !readerNext(&reader, &step, &raw, &detail)) {
+      return;
+    }
+    published += publishedUpdate(&context, raw, &step);
+    count++;
   }
   info->valid = true;
   info->idLength = (uint8_t)idLength;
-  info->stepsLength = (uint16_t)(length - idLength);
-  info->stepCount = stepCount;
-  publishedDigest(&blob[idLength], info->stepsLength, &info->publishedCrc,
-                  &info->publishedLength);
+  info->stepsLength = (uint16_t)(size - idLength);
+  info->stepCount = count;
+  info->publishedCrc = crc32Out(&context);
+  info->publishedLength = (uint16_t)published;
 }
 
 static void clearResults(slot_t *slot)
@@ -658,13 +824,13 @@ static void loadSlot(slot_t *slot)
   slot->blobSize = info.size;
   if (info.valid) {
     slot->idLength = info.idLength;
-    memcpy(slot->id, blob, info.idLength);
+    memcpy(slot->id, info.id, info.idLength);
     slot->stepsLength = info.stepsLength;
     slot->stepCount = info.stepCount;
     slot->publishedCrc = info.publishedCrc;
     slot->publishedLength = info.publishedLength;
   }
-  wipeBlob();
+  wipeWindow();
   if (!info.valid || !hadScript || oldIdLength != slot->idLength ||
       memcmp(oldId, slot->id, slot->idLength) != 0) {
     clearResults(slot);
@@ -769,38 +935,79 @@ static void followReformat(void)
 {
   if (storageFormatCount() != indexedFormatCount) {
     DEBUG_PRINT("storage reformatted, scripts gone\n");
+    // The reformat took the session's pending blob too.
+    memset(&session, 0, sizeof(session));
     loadIndex();
   }
 }
 
 /**
- * Read a script's blob into blob. The caller wipes blob after use.
- * @return the steps in blob, or NULL when the blob is no longer valid or no
- *         longer the script the index describes.
+ * The write session is never ended by another request: a request that would
+ * need it ended answers BUSY, and succeeds once the session ends by its
+ * commit, its abort, an error answer to it, or the timeout.
  */
-static const uint8_t *fetchSteps(const slot_t *slot)
+static uint8_t replySessionOpen(ApiserviceLocalReply *reply)
+{
+  return apiserviceLocalReplyError(reply, APISERVICE_ERROR_BUSY, "write session open");
+}
+
+/** End the write session, if any. abort drops its pending blob. */
+static void endSession(bool abort)
+{
+  if (session.token == 0u) {
+    return;
+  }
+  if (abort) {
+    char key[KEY_LENGTH];
+    makeKey(key, session.slot);
+    (void)storageStreamAbort(key);
+  }
+  memset(&session, 0, sizeof(session));
+}
+
+/** True when the write session is for this script. */
+static bool isSessionScript(const scriptId_t *id)
+{
+  return session.token != 0u && session.idLength == id->length &&
+         memcmp(session.id, id->bytes, id->length) == 0;
+}
+
+/**
+ * Check that a script's blob is still the script the index describes, then
+ * start reading its steps: a script whose blob is corrupted sends nothing.
+ * The caller wipes the window after use.
+ * @return false when the blob is no longer valid or no longer that script.
+ */
+static bool startSteps(const slot_t *slot, reader_t *reader)
 {
   blobInfo_t info;
   readBlob(slot, &info);
   if (!info.valid || info.idLength != slot->idLength ||
-      memcmp(blob, slot->id, slot->idLength) != 0 ||
+      memcmp(info.id, slot->id, slot->idLength) != 0 ||
       info.stepsLength != slot->stepsLength || info.stepCount != slot->stepCount ||
-      info.publishedCrc != slot->publishedCrc) {
-    return NULL;
+      info.publishedCrc != slot->publishedCrc ||
+      info.publishedLength != slot->publishedLength) {
+    return false;
   }
-  return &blob[slot->idLength];
+  if (!readerStart(reader, slot, info.size)) {
+    return false;
+  }
+  reader->at = slot->idLength;
+  return true;
 }
 
-/** Store [script_id, steps], already whole and checked, with one put. */
+static uint8_t replyNoRoom(ApiserviceLocalReply *reply)
+{
+  return apiserviceLocalReplyError(reply, APISERVICE_ERROR_COMMAND_REJECTED,
+                                   "not enough room in persistent storage");
+}
+
+/** Store [script_id, steps], already whole and checked, replacing the slot's. */
 static uint8_t storeScript(slot_t *slot, const scriptId_t *id, const uint8_t *data,
                            size_t length, uint8_t stepCount, ApiserviceLocalReply *reply)
 {
   if (slot == NULL) {
-    for (uint8_t i = 0u; i < MAX_SCRIPTS && slot == NULL; i++) {
-      if (!slots[i].used) {
-        slot = &slots[i];
-      }
-    }
+    slot = freeSlot();
     if (slot == NULL) {
       return apiserviceLocalReplyError(reply, APISERVICE_ERROR_COMMAND_REJECTED,
                                        "storage full");
@@ -813,7 +1020,11 @@ static uint8_t storeScript(slot_t *slot, const scriptId_t *id, const uint8_t *da
 
   char key[KEY_LENGTH];
   makeKey(key, slot);
-  if (!storageStore(key, data, length)) {
+  if (!storageStreamBegin(key, length)) {
+    return replyNoRoom(reply);
+  }
+  if (!storageStreamWrite(key, 0u, data, length) || !storageStreamCommit(key)) {
+    (void)storageStreamAbort(key);
     // Read back what the storage holds.
     loadSlot(slot);
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
@@ -1101,6 +1312,15 @@ static void printRun(const slot_t *slot, const step_t *failed, uint8_t failedInd
   }
 }
 
+/**
+ * Restart the write session's idle timer. Called after each session request
+ * and after each run, so the time the store spends busy never counts.
+ */
+static void touchSession(void)
+{
+  session.lastActivityMs = nowMs();
+}
+
 /** Run one script and keep its results. A failed step stops the script. */
 static void runScript(slot_t *slot)
 {
@@ -1110,24 +1330,26 @@ static void runScript(slot_t *slot)
   slot->resultEndpoint = endpoint != NULL ? endpoint->id : ENDPOINT_NONE;
   slot->resultCount = slot->stepCount;
 
-  const uint8_t *steps = fetchSteps(slot);
+  reader_t reader;
+  const bool readable = startSteps(slot, &reader);
   bool failed = false;
   bool unreadable = false;
   bool linkDown = false;
   step_t failedStep = {0};
   uint8_t failedIndex = UINT8_MAX;
   unsigned retries = 0u;
-  size_t at = 0u;
   for (uint8_t i = 0u; i < slot->stepCount; i++) {
     step_t step;
+    const uint8_t *raw;
     const char *detail;
     int status;
     uint8_t apiError = 0u;
     if (failed) {
       status = ECANCELED;
-    } else if (steps == NULL || !parseStep(steps, slot->stepsLength, &at, &step, &detail)) {
-      // fetchSteps() checked the copy against the index, so a step cannot
-      // fail to parse here; if one did, nothing of it is sent.
+    } else if (!readable || !readerNext(&reader, &step, &raw, &detail)) {
+      // startSteps() checked the blob against the index, so a step can
+      // only fail to read here if the storage fails or is reformatted
+      // during the run; nothing of that step is sent.
       status = EIO;
       unreadable = true;
     } else if (endpoint == NULL) {
@@ -1148,9 +1370,10 @@ static void runScript(slot_t *slot)
       failedIndex = i;
     }
   }
-  // failedStep points into blob: print before wiping it.
+  // failedStep points into the window: print before wiping it.
   printRun(slot, failed && !unreadable ? &failedStep : NULL, failedIndex, retries);
-  wipeBlob();
+  wipeWindow();
+  touchSession();
   if (linkDown && endpoint != NULL) {
     // The link went down during the run. It may be up again before the next
     // poll, which would then see no edge: make it see one.
@@ -1178,6 +1401,10 @@ static void runEndpointScripts(const ApiserviceEndpoint *endpoint)
 static void replayPoll(void)
 {
   followReformat();
+  if (session.token != 0u && nowMs() - session.lastActivityMs >= WRITE_TIMEOUT_MS) {
+    DEBUG_PRINT("write session timed out\n");
+    endSession(true);
+  }
   const uint8_t count = apiserviceEndpointCount();
   for (uint16_t i = 0u; i < count; i++) {
     const ApiserviceEndpoint *endpoint = apiserviceEndpointById((uint8_t)i);
@@ -1211,6 +1438,12 @@ static uint8_t getMaxScript(ApiserviceLocalReply *reply)
   uint8_t value[2];
   putU16(value, MAX_SCRIPT);
   return apiserviceLocalReplyValue(reply, APISERVICE_TYPE_U16, value, sizeof(value));
+}
+
+static uint8_t getMaxSteps(ApiserviceLocalReply *reply)
+{
+  const uint8_t value = MAX_STEPS;
+  return apiserviceLocalReplyValue(reply, APISERVICE_TYPE_U8, &value, sizeof(value));
 }
 
 static uint8_t getCount(ApiserviceLocalReply *reply)
@@ -1263,6 +1496,10 @@ static uint8_t cmdList(const ApiserviceLocalValue *argument, ApiserviceLocalRepl
   return apiserviceLocalReplySetValue(reply, APISERVICE_TYPE_BYTES, (uint8_t)at);
 }
 
+/**
+ * [script_id] answers the whole script; [script_id, first u8] answers a
+ * page: as many whole steps as fit, from step index first.
+ */
 static uint8_t cmdRead(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
 {
   followReformat();
@@ -1272,32 +1509,52 @@ static uint8_t cmdRead(const ApiserviceLocalValue *argument, ApiserviceLocalRepl
   }
   scriptId_t id;
   const char *detail;
-  if (!parseScriptIdOnly(argument->data, argument->length, &id, &detail)) {
+  const size_t idLength = parseScriptId(argument->data, argument->length, &id, &detail);
+  if (idLength == 0u) {
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE, detail);
   }
+  if (argument->length > idLength + 1u) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
+                                     "trailing bytes after script_id");
+  }
+  const bool paged = argument->length == idLength + 1u;
+  const uint8_t first = paged ? argument->data[idLength] : 0u;
   const slot_t *slot = findSlot(&id);
   if (slot == NULL) {
     memset(reply->data, 0, CRC_SIZE);
     return apiserviceLocalReplySetValue(reply, APISERVICE_TYPE_BYTES, CRC_SIZE);
   }
-  const uint8_t *steps = fetchSteps(slot);
-  if (steps == NULL) {
-    wipeBlob();
+  if (!paged && CRC_SIZE + (size_t)slot->publishedLength > reply->capacity) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_COMMAND_REJECTED,
+                                     "script too large for one read");
+  }
+  reader_t reader;
+  if (!startSteps(slot, &reader)) {
+    wipeWindow();
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
                                      "storage read failed");
   }
-  // A published step is never longer than the stored one, and the stored
-  // steps fit the reply (MAX_SCRIPT + 4 is checked in Kconfig).
   putU32(reply->data, slot->publishedCrc);
   size_t out = CRC_SIZE;
-  size_t at = 0u;
-  while (at < slot->stepsLength) {
-    const size_t start = at;
+  for (uint8_t i = 0u; i < slot->stepCount; i++) {
     step_t step;
-    (void)parseStep(steps, slot->stepsLength, &at, &step, &detail);
-    out += publishStep(&steps[start], &step, &reply->data[out]);
+    const uint8_t *raw;
+    if (!readerNext(&reader, &step, &raw, &detail)) {
+      wipeWindow();
+      memset(reply->data, 0, out);
+      return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
+                                       "storage read failed");
+    }
+    if (i < first) {
+      continue;
+    }
+    // Whole steps only. Any step fits an empty page, see WRITE_STEP_MAX.
+    if (out + publishedSize(&step) > reply->capacity) {
+      break;
+    }
+    out += publishStep(raw, &step, &reply->data[out]);
   }
-  wipeBlob();
+  wipeWindow();
   return apiserviceLocalReplySetValue(reply, APISERVICE_TYPE_BYTES, (uint8_t)out);
 }
 
@@ -1355,13 +1612,16 @@ static uint8_t cmdWrite(const ApiserviceLocalValue *argument, ApiserviceLocalRep
     // scripts must be removable, and so must a script that crashes its deck
     // at each replay. It sends nothing to the endpoint, and as requests and
     // replays run in the same task it never overlaps a run.
+    if (isSessionScript(&id)) {
+      return replySessionOpen(reply);
+    }
     return deleteScript(slot, reply);
   }
   if (stepsLength > MAX_SCRIPT) {
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
                                      "script too large");
   }
-  const uint8_t stepCount = checkSteps(steps, stepsLength, &detail);
+  const uint8_t stepCount = checkSteps(steps, stepsLength, 0u, &detail);
   if (stepCount == 0u) {
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE, detail);
   }
@@ -1377,7 +1637,250 @@ static uint8_t cmdWrite(const ApiserviceLocalValue *argument, ApiserviceLocalRep
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
                                      "step too large for target");
   }
+  if (isSessionScript(&id)) {
+    return replySessionOpen(reply);
+  }
   return storeScript(slot, &id, argument->data, argument->length, stepCount, reply);
+}
+
+// ---- Write session ----
+
+static uint16_t getU16(const uint8_t *at)
+{
+  return (uint16_t)(at[0] | (at[1] << 8));
+}
+
+static uint32_t getU32(const uint8_t *at)
+{
+  return (uint32_t)at[0] | ((uint32_t)at[1] << 8) | ((uint32_t)at[2] << 16) |
+         ((uint32_t)at[3] << 24);
+}
+
+/** Answer an error that ends the write session, and drop its pending blob. */
+static uint8_t failSession(ApiserviceLocalReply *reply, uint8_t code, const char *detail)
+{
+  endSession(true);
+  return apiserviceLocalReplyError(reply, code, detail);
+}
+
+static uint8_t replyNoSession(ApiserviceLocalReply *reply)
+{
+  return apiserviceLocalReplyError(reply, APISERVICE_ERROR_COMMAND_REJECTED,
+                                   "no write session");
+}
+
+/** True when the argument starts with the open session's token. */
+static bool isSessionToken(const ApiserviceLocalValue *argument)
+{
+  return session.token != 0u && argument->length >= 1u && argument->data[0] == session.token;
+}
+
+/**
+ * [script_id, size u16]: open a write session for a script of size bytes of
+ * steps, and answer its token. The script's blob is reserved in kve as a
+ * pending value; the script it replaces stays live until the commit.
+ */
+static uint8_t cmdWriteBegin(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
+{
+  followReformat();
+  const uint8_t error = expectBytes(argument, reply);
+  if (error != 0u) {
+    return error;
+  }
+  scriptId_t id;
+  const char *detail;
+  const size_t idLength = parseScriptId(argument->data, argument->length, &id, &detail);
+  if (idLength == 0u) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE, detail);
+  }
+  if (targetsLocalEndpoint(&id)) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
+                                     "cannot target " APISERVICE_LOCAL_ENDPOINT_PATH);
+  }
+  if (argument->length != idLength + 2u) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
+                                     "expected script_id and size");
+  }
+  const uint16_t size = getU16(&argument->data[idLength]);
+  if (size == 0u) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE, "no steps");
+  }
+  if (size > MAX_SCRIPT) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
+                                     "script too large");
+  }
+  const ApiserviceEndpoint *endpoint = onlineTarget(&id);
+  if (endpoint == NULL) {
+    return replyNotOnline(reply);
+  }
+  if (session.token != 0u) {
+    return replySessionOpen(reply);
+  }
+  slot_t *slot = findSlot(&id);
+  if (slot == NULL) {
+    slot = freeSlot();
+  }
+  if (slot == NULL ||
+      usedBytes() - blobCost(slot, slot->blobSize) + blobCost(slot, idLength + size) > BUDGET) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_COMMAND_REJECTED,
+                                     "storage full");
+  }
+  char key[KEY_LENGTH];
+  makeKey(key, slot);
+  if (!storageStreamBegin(key, idLength + size)) {
+    return replyNoRoom(reply);
+  }
+  if (!storageStreamWrite(key, 0u, id.bytes, idLength)) {
+    (void)storageStreamAbort(key);
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
+                                     "storage write failed");
+  }
+
+  lastToken = (uint8_t)(lastToken + 1u);
+  if (lastToken == 0u) {
+    lastToken = 1u;
+  }
+  session.token = lastToken;
+  session.slot = slot;
+  session.endpoint = endpoint;
+  session.idLength = (uint8_t)idLength;
+  memcpy(session.id, id.bytes, idLength);
+  session.size = size;
+  session.received = 0u;
+  session.stepCount = 0u;
+  session.publishedLength = 0u;
+  crc32ContextInit(&session.publishedCrc);
+  crc32ContextInit(&session.rawCrc);
+  touchSession();
+  return apiserviceLocalReplyValue(reply, APISERVICE_TYPE_U8, &session.token,
+                                   sizeof(session.token));
+}
+
+/**
+ * [session u8, offset u16, steps]: write whole steps at offset, which must be
+ * the bytes received so far. The steps are checked as they arrive.
+ */
+static uint8_t cmdWriteChunk(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
+{
+  followReformat();
+  const uint8_t error = expectBytes(argument, reply);
+  if (error != 0u) {
+    return error;
+  }
+  if (!isSessionToken(argument)) {
+    return replyNoSession(reply);
+  }
+  if (argument->length < 3u) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "expected session and offset");
+  }
+  const uint16_t offset = getU16(&argument->data[1]);
+  const uint8_t *steps = &argument->data[3];
+  const size_t length = argument->length - 3u;
+  if (offset != session.received) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "chunk out of order");
+  }
+  if (length > (size_t)(session.size - session.received)) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "chunk past the declared size");
+  }
+  const char *detail;
+  const uint8_t stepCount = checkSteps(steps, length, session.stepCount, &detail);
+  if (stepCount == 0u) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, detail);
+  }
+  if (!stepsFitEndpoint(steps, length, session.endpoint)) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "step too large for target");
+  }
+  char key[KEY_LENGTH];
+  makeKey(key, session.slot);
+  if (!storageStreamWrite(key, (size_t)session.idLength + offset, steps, length)) {
+    return failSession(reply, APISERVICE_ERROR_INTERNAL_ERROR, "storage write failed");
+  }
+
+  size_t at = 0u;
+  while (at < length) {
+    const size_t start = at;
+    step_t step;
+    // Checked above: cannot fail.
+    (void)parseStep(steps, length, &at, &step, &detail);
+    session.publishedLength = (uint16_t)(session.publishedLength +
+                                         publishedUpdate(&session.publishedCrc,
+                                                         &steps[start], &step));
+  }
+  crc32Update(&session.rawCrc, steps, length);
+  session.received = (uint16_t)(session.received + length);
+  session.stepCount = stepCount;
+  touchSession();
+  return 0u;
+}
+
+/**
+ * [session u8, crc u32]: make the streamed script the script, if every byte
+ * arrived and crc is the CRC-32 of the steps as sent. The session ends,
+ * whatever the answer.
+ */
+static uint8_t cmdWriteCommit(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
+{
+  followReformat();
+  const uint8_t error = expectBytes(argument, reply);
+  if (error != 0u) {
+    return error;
+  }
+  if (!isSessionToken(argument)) {
+    return replyNoSession(reply);
+  }
+  if (argument->length != 1u + CRC_SIZE) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "expected session and crc");
+  }
+  if (session.received != session.size) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "script incomplete");
+  }
+  if (crc32Out(&session.rawCrc) != getU32(&argument->data[1])) {
+    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "crc mismatch");
+  }
+  scriptId_t id;
+  const char *detail;
+  (void)parseScriptId(session.id, session.idLength, &id, &detail);
+  if (onlineTarget(&id) == NULL) {
+    endSession(true);
+    return replyNotOnline(reply);
+  }
+  slot_t *slot = session.slot;
+  char key[KEY_LENGTH];
+  makeKey(key, slot);
+  if (!storageStreamCommit(key)) {
+    endSession(true);
+    // Read back what the storage holds.
+    loadSlot(slot);
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
+                                     "storage write failed");
+  }
+
+  slot->used = true;
+  slot->blobSize = (uint16_t)(session.idLength + session.size);
+  slot->idLength = session.idLength;
+  memcpy(slot->id, session.id, session.idLength);
+  slot->stepsLength = session.size;
+  slot->stepCount = session.stepCount;
+  slot->publishedCrc = crc32Out(&session.publishedCrc);
+  slot->publishedLength = session.publishedLength;
+  // The results were for steps that are gone.
+  clearResults(slot);
+  endSession(false);
+  return 0u;
+}
+
+/** u8 session: end that session and drop what it wrote. OK when it is not open. */
+static uint8_t cmdWriteAbort(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
+{
+  followReformat();
+  if (!argument->present || argument->type != APISERVICE_TYPE_U8) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_UNSUPPORTED_VALUE_TYPE,
+                                     "expected u8");
+  }
+  if (isSessionToken(argument)) {
+    endSession(true);
+  }
+  return 0u;
 }
 
 /** Append a results group. False when it does not fit. */
@@ -1460,10 +1963,15 @@ static uint8_t cmdResults(const ApiserviceLocalValue *argument, ApiserviceLocalR
 static const ApiserviceLocalPath paths[] = {
   {.name = "free", .get = getFree},
   {.name = "max_script", .get = getMaxScript},
+  {.name = "max_steps", .get = getMaxSteps},
   {.name = "count", .get = getCount},
   {.name = "list", .command = cmdList},
   {.name = "read", .command = cmdRead},
   {.name = "write", .command = cmdWrite},
+  {.name = "write_begin", .command = cmdWriteBegin},
+  {.name = "write_chunk", .command = cmdWriteChunk},
+  {.name = "write_commit", .command = cmdWriteCommit},
+  {.name = "write_abort", .command = cmdWriteAbort},
   {.name = "run", .command = cmdRun},
   {.name = "results", .command = cmdResults},
 };
@@ -1495,6 +2003,8 @@ void apiserviceStorageResetForTest(void)
 {
   memset(slots, 0, sizeof(slots));
   memset(wasReady, 0, sizeof(wasReady));
+  memset(&session, 0, sizeof(session));
+  lastToken = 0u;
   indexedFormatCount = 0u;
   stepState = STEP_IDLE;
   waitHook = NULL;
@@ -1534,7 +2044,7 @@ static bool isClear(const uint8_t *bytes, size_t length)
 
 bool apiserviceStorageBuffersAreClearForTest(void)
 {
-  return isClear(blob, sizeof(blob)) && isClear(stepMessage, sizeof(stepMessage)) &&
+  return isClear(window, sizeof(window)) && isClear(stepMessage, sizeof(stepMessage)) &&
          isClear(stepResponse, sizeof(stepResponse));
 }
 #endif

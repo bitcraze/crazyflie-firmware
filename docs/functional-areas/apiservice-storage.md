@@ -11,7 +11,7 @@ comes up, after every boot, without a client connected.
 
 The store is served by the Crazyflie's own [API Service](crtp/crtp_apiservice.md)
 endpoint, `cf:stm32`, under the `bitcraze.storage` service contract, version
-0.1, mounted at the namespace `storage`. A client reaches it like any other
+0.2, mounted at the namespace `storage`. A client reaches it like any other
 endpoint, through the CRTP port 10 tunnel.
 
 This version has some limits:
@@ -29,8 +29,8 @@ This version has some limits:
   over CRTP: the EEPROM memory
   ([`MEM_TYPE_EEPROM`](memory-subsystem/MEM_TYPE_EEPROM.md)) exposes only
   the config block. Physical access to the EEPROM is out of scope.
-- The store relies on the persistent storage to write a script atomically,
-  which it does not do yet, see [Power cuts](#power-cuts).
+- The persistent storage is not power-safe yet: a power cut while a script
+  is written can lose it, see [Power cuts](#power-cuts).
 
 ## The cf:stm32 endpoint
 
@@ -42,7 +42,7 @@ ready, and takes requests and returns responses of up to 256 bytes. It serves:
   API storage:
 
   ```text
-  01 07 "storage" 10 "bitcraze.storage" 00 01
+  01 07 "storage" 10 "bitcraze.storage" 00 02
   ```
 
 - the `storage.*` paths below.
@@ -178,12 +178,22 @@ A step answered `busy` is first retried for a while, see
 |---|---|---|---|
 | `storage.free` | GET | | `u16`: bytes left in the storage budget |
 | `storage.max_script` | GET | | `u16`: largest steps size of one script |
+| `storage.max_steps` | GET | | `u8`: most steps in one script |
 | `storage.count` | GET | | `u8`: number of stored scripts |
 | `storage.list` | CMD | `u8` first | `bytes`: records `[script_id, crc u32, size u16]` |
-| `storage.read` | CMD | `bytes` script_id | `bytes`: `[crc u32, steps]` |
+| `storage.read` | CMD | `bytes` `[script_id]` or `[script_id, first u8]` | `bytes`: `[crc u32, steps]` |
 | `storage.write` | CMD | `bytes` `[script_id, steps]` | `OK` |
+| `storage.write_begin` | CMD | `bytes` `[script_id, size u16]` | `u8`: session |
+| `storage.write_chunk` | CMD | `bytes` `[session u8, offset u16, steps]` | `OK` |
+| `storage.write_commit` | CMD | `bytes` `[session u8, crc u32]` | `OK` |
+| `storage.write_abort` | CMD | `u8` session | `OK` |
 | `storage.run` | CMD | `bytes` script_id, or none | `bytes`: results groups |
 | `storage.results` | CMD | `bytes` script_id | `bytes`: one results group |
+
+`storage.write` writes a script in one request, and deletes scripts. A
+script that does not fit one request is written in a
+[write session](#write-sessions), `storage.write_begin` to
+`storage.write_commit`, and read in pages with `storage.read`.
 
 ### storage.list
 
@@ -197,10 +207,24 @@ empty answer. Without an argument, the list starts at 0.
 
 Answers the script's `crc` and its steps. A secret step comes back with its
 value replaced by a null TLV `00 00`, and its `len` fixed to match; a secret
-`CMD` step without value comes back as is. The `crc` is that of the steps as
-returned. An unknown script answers a `crc` of 0 and no steps, and a script
-that cannot be read back from the persistent storage answers
-`internal_error`.
+`CMD` step without value comes back as is. The `crc` is always that of the
+whole script as returned, the same as in `storage.list`.
+
+- With `first`, the answer holds as many whole steps as fit, from the step
+  with index `first`, counted from 0. It holds none when `first` is at or
+  past the step count. A client reads a script by asking again from the
+  next step index until an answer has no steps, then checks the steps it
+  got against `crc`. Every step fits an answer. A `crc` that changes
+  between answers means the script was rewritten in between.
+- Without `first`, the answer holds the whole script. A script whose
+  returned steps take more than 248 bytes does not fit one answer, and
+  answers `command_rejected` (`script too large for one read`).
+
+Pages count steps, not bytes, because masking changes the size of the
+steps.
+
+An unknown script answers a `crc` of 0 and no steps, and a script that
+cannot be read back from the persistent storage answers `internal_error`.
 
 ### storage.write
 
@@ -225,17 +249,105 @@ running scripts do not need the target online either.
 
 Each step's request, its bytes after `len`, must also fit the target
 endpoint's own `max_request`, as `GET_STATUS` reports it: the Camera Deck
-takes 64 bytes. A larger step could never be sent, so the write answers
+takes 85 bytes. A larger step could never be sent, so the write answers
 `invalid_value` (`step too large for target`) and changes nothing.
+
+The script must have at most `storage.max_steps` steps, otherwise the write
+answers `invalid_value` (`too many steps`).
 
 The whole `storage.write` request must fit the 256-byte messages of
 `cf:stm32` and of the CRTP bridge, whose `max_message` is at least 256 bytes
 in a firmware with API storage: 18 bytes of `CMD` overhead (kind,
 request_id, the path `storage.write` with its length, the value's type and
-length), the script_id, then the steps. The steps can always take
-`storage.max_script` bytes with a default script, whatever the target path;
-a script with a long target path and a long name has a little less room.
-Clients check it when they record a script.
+length), the script_id, then the steps. A larger script is written in a
+[write session](#write-sessions).
+
+A replace keeps the old script until the new one is stored whole: when it
+fails, the old script stays.
+
+While a [write session](#write-sessions) writes a script, a `storage.write`
+or a delete of that script answers `busy`: sent again once the session has
+ended, it succeeds. A write or delete of another script is not affected.
+
+## Write sessions
+
+A write session writes a script in chunks: `storage.write_begin`, one or
+more `storage.write_chunk`, then `storage.write_commit`. The script the
+session replaces, if any, stays stored and in use, by replays and by
+`storage.run`, until the commit replaces it. A session that does not
+commit leaves it untouched. The commit does not run the new script, and
+the new script has no results until it runs.
+
+There is at most one write session in the store. No other request ends it:
+while it is open, another `storage.write_begin`, and a `storage.write` or
+a delete of the script it writes, answer `busy`, and succeed when sent
+again once it has ended. It ends only:
+
+| Event | Effect |
+|---|---|
+| `storage.write_commit` | The script is replaced, or not, by its answer. The session ends whatever the answer. |
+| `storage.write_abort` | The session is aborted. |
+| An error answer to one of its chunks | The session is aborted. |
+| No request for the session for `APISERVICE_STORAGE_WRITE_TIMEOUT_MS` (10 s) | The session is aborted. Time the store spends running scripts does not count. A client that disconnects is covered by this. |
+| A reformat of the persistent storage, a reboot | The session is gone. |
+
+An aborted session keeps nothing of what it wrote. A request with a
+session token that is not the open session's answers `command_rejected`
+(`no write session`), and does not end the open session. Neither does a
+request with the wrong value type, which answers
+`unsupported_value_type`.
+
+The target endpoint does not have to stay online for the chunks: the commit
+checks it.
+
+### storage.write_begin
+
+`[script_id, size u16]`: opens a session for a script of `size` bytes of
+steps, secret values in clear, and answers its session token. The token is
+never 0, and changes at every begin. The checks run in this order, and the
+first failure answers:
+
+1. a malformed script_id or argument, a contract target, or a script for
+   `cf:stm32`: `invalid_value`;
+2. a `size` of 0: `invalid_value` (`no steps`); deletes use
+   `storage.write`;
+3. a `size` over `storage.max_script`: `invalid_value` (`script too large`);
+4. a target that is not online: `command_rejected` (`target not online`);
+5. a write session is open: `busy`;
+6. no script slot left, or a script of this size does not fit the budget:
+   `command_rejected` (`storage full`), see [Budget](#budget);
+7. the persistent storage has no room for the script: `command_rejected`
+   (`not enough room in persistent storage`);
+8. the persistent storage fails to write: `internal_error`.
+
+### storage.write_chunk
+
+`[session u8, offset u16, steps]`: `offset` is the number of step bytes the
+session received so far, and `steps` is one or more whole steps. A chunk
+request has 27 bytes of overhead, so it carries at most 229 bytes of
+steps. Each step is checked when its chunk arrives, as in
+`storage.write`, and the step count against `storage.max_steps`. Errors:
+`invalid_value` with `chunk out of order`, `chunk past the declared
+size`, `truncated step`, the step errors of `storage.write`,
+`too many steps` or `step too large for target`; `internal_error` when
+the persistent storage fails to write.
+
+### storage.write_commit
+
+`[session u8, crc u32]`: `crc` is the CRC-32 of the steps as sent, secret
+values in clear, all the chunks put together. It goes from the client to the
+Crazyflie only. The commit answers `invalid_value` (`script incomplete`)
+when fewer than `size` bytes arrived, `invalid_value` (`crc mismatch`), or
+`command_rejected` (`target not online`); the old script is then kept. An
+`internal_error` means the persistent storage failed a write during the
+commit. The commit turns the old script into a hole, then makes the new one
+live: when the first write fails, the old script is kept; when the second
+one fails, both are gone. `storage.read` or `storage.list` tell which.
+
+### storage.write_abort
+
+`u8` session: ends that session and drops what it wrote. A token that is
+not the open session's answers `OK` and does nothing.
 
 ### storage.run
 
@@ -254,14 +366,16 @@ when the script never ran or is unknown.
 
 | Error | Cause |
 |---|---|
-| `invalid_value` | Malformed script_id or steps, a path that is not printable ASCII, a contract target (`contract targets are not supported yet`), a script for `cf:stm32` itself, steps larger than `storage.max_script` (`script too large`), or a step larger than the target's `max_request` (`step too large for target`). |
+| `invalid_value` | Malformed script_id, steps or argument, a path that is not printable ASCII, a contract target (`contract targets are not supported yet`), a script for `cf:stm32` itself, steps larger than `storage.max_script` (`script too large`), more steps than `storage.max_steps` (`too many steps`), a step larger than the target's `max_request` (`step too large for target`), or a chunk or commit that does not match its session, see [Write sessions](#write-sessions). |
 | `unsupported_value_type` | Wrong argument type, such as a `u8` where `bytes` is expected. |
-| `command_rejected` | `target not online`: a write with steps while the target endpoint is absent or not ready (a delete is accepted). `storage full`: no script slot left, or the script does not fit the budget. |
-| `internal_error` | The persistent storage failed to write, or to read a script back. A failed replace by a script of another size may have removed the old script: check with `storage.read`. |
+| `command_rejected` | `target not online`: a write with steps, a `storage.write_begin` or a `storage.write_commit` while the target endpoint is absent or not ready (a delete is accepted). `storage full`: no script slot left, or the script does not fit the budget. `not enough room in persistent storage`: the budget has room, but the persistent storage, shared with the parameters and the Lighthouse system, has not. `no write session`: the session token is not the open session's. `script too large for one read`: a `storage.read` without `first` of a script that needs pages. |
+| `busy` | A write session is open: another `storage.write_begin`, or a `storage.write` or delete of the script it writes. Send the same request again once the session has ended. |
+| `internal_error` | The persistent storage failed to write, or to read a script back. A failed write keeps the old script, except a commit that fails after removing it, see [storage.write_commit](#storagewrite_commit). |
 
-The `ERROR` detail is a short English text for people, not for programs, with two
-exceptions: the `command_rejected` details `target not online` and `storage full` are
-stable, so a client can tell these two cases apart.
+The `ERROR` detail is a short English text for people, not for programs, with four
+exceptions: the `command_rejected` details `target not online`, `storage full`,
+`not enough room in persistent storage` and `no write session` are stable, so a
+client can tell these cases apart.
 
 ## Limits
 
@@ -275,12 +389,13 @@ this contract version.
 |---|---|---|
 | Target path length | 1 to 27 bytes | configuration and validation |
 | Script name length | 0 to 31 bytes of `[a-z0-9_.]` | configuration and validation |
-| Steps size of one script | `storage.max_script`, 180 bytes by default | configuration and validation |
+| Steps size of one script | `storage.max_script`, 1024 bytes by default | configuration and validation |
+| Steps of one script | `storage.max_steps`, 40 by default | configuration and validation |
 | API Service message | 256 bytes on `cf:stm32`; the CRTP bridge's `max_message` is 256 bytes or more | configuration and validation |
 | One step's request | the target endpoint's `max_request` | configuration and validation |
-| Budget | `storage.free` and `APISERVICE_STORAGE_BYTES`, 1024 bytes by default | configuration and validation |
+| Budget | `storage.free` and `APISERVICE_STORAGE_BYTES`, 2048 bytes by default | configuration and validation |
 | Number of scripts | `APISERVICE_STORAGE_MAX_SCRIPTS`, 8 by default | configuration and validation |
-| One step | 255 bytes after its `len` (`u8` length) | wire |
+| One step | 229 bytes with its `len` in a write session, the room of a `storage.write_chunk`; a `storage.write` is bounded by the message | wire |
 | One value | 255 bytes of data (`u8` length of the `bitcraze.api` TLV) | wire |
 | Steps of one script | 255 (`u8` step index and record count) | wire |
 
@@ -291,7 +406,8 @@ At boot, a firmware checks each stored script against its own per-script
 limits and deletes the ones that break them (see
 [Storage layout](#storage-layout)): a script that does not parse, a target
 path or a name longer than it takes, steps larger than its
-`storage.max_script`, a script for `cf:stm32`, a second copy of a
+`storage.max_script`, more steps than its `storage.max_steps`, a script
+for `cf:stm32`, a second copy of a
 script_id, and a script in a slot beyond its number of scripts. After a
 downgrade, such a script written by a newer firmware is lost. The budget and
 the message size are not checked at boot: scripts that take more than the
@@ -369,8 +485,14 @@ such scripts, `storage.free` is then 0, and a write that leaves more than the
 budget used, a rewrite at the same size included, answers `storage full`
 until scripts are deleted. The budget does not know the free
 space of the persistent storage, which it shares with the parameters and
-the Lighthouse system: a write can still fail there, see `internal_error`
-in [Errors](#errors).
+the Lighthouse system: a write can still be refused there, with
+`command_rejected` (`not enough room in persistent storage`).
+
+A write session counts toward the budget from its `storage.write_begin`,
+with the size it declared in place of the script it replaces: other writes
+during the session see the new size. The persistent storage holds the old
+and the new script together until the commit, so a rewrite needs up to
+`storage.max_script` bytes of free space there beyond the budget.
 
 ## Storage layout
 
@@ -385,8 +507,13 @@ Each script takes a slot, and is stored in the
 [script_id, steps]
 ```
 
-the argument of the `storage.write` that wrote it. A write puts the blob
-with one store; a delete removes the key. At boot the store reads every
+the argument of a `storage.write`. Every write uses the persistent
+storage's streamed store: the begin reserves the new blob as a pending
+value, invisible to lookups, the steps are written into it in place, and
+the commit makes it the value of the key, replacing the old one. A
+`storage.write` writes the whole blob at once; a write session writes it a
+chunk at a time. A failed write leaves the old blob. A delete removes the
+key. At boot the store reads every
 slot's blob and deletes the ones it cannot use, so they do not hold budget:
 a blob that does not parse or breaks this firmware's per-script limits (such
 as a longer name or a larger script left by a newer firmware), one that
@@ -396,8 +523,12 @@ check the budget, see [Budget](#budget). Each deletion prints one console
 line.
 
 The index of the scripts is kept in RAM; the steps are read from the
-persistent storage when a script is read or run, and the buffers that held
-them are cleared afterwards.
+persistent storage when a script is read or run, through a 256-byte window:
+each fetch at an offset brings every whole step that fits it, so a 1 KB
+script takes a few fetches. A run first reads the whole script and checks
+it against the index, then reads it again to send the steps, so a script
+whose blob is corrupted sends nothing. The buffers that held steps are
+cleared afterwards. No buffer holds a whole script.
 
 A reformat of the persistent storage (the `system.storageReformat`
 parameter) erases every script. The store sees it, from the persistent
@@ -410,23 +541,35 @@ the persistent storage can take long when it needs to be defragmented.
 
 ### Power cuts
 
-The store treats a write to the persistent storage as atomic. It is not
-yet: a power cut while the persistent storage appends a value or
-defragments its table can corrupt the table, which the firmware then
-reformats at the next boot, losing the stored scripts and every other
-stored value, such as persistent parameters. The persistent storage also
-removes a value before it appends its replacement of another size, so a
-failed append loses the old value. Making the persistent storage
+The persistent storage is not power-safe yet. A power cut while it appends
+a value or defragments its table can corrupt the table, which the firmware
+then reformats at the next boot, losing the stored scripts and every other
+stored value, such as persistent parameters. A write's begin appends the
+pending value and may defragment, so it is exposed to this.
+
+Once the begin has reserved the new script (once `storage.write_begin`
+has answered, and between chunks), a power cut leaves the old script, and
+the persistent storage drops the pending new one at boot. The commit is two
+small writes, a hole over the old script then one byte of the new one; a
+power cut between them loses the script. Making the persistent storage
 power-safe is a separate piece of work, not done here.
+
+A pending script left by a power cut takes room in the persistent storage
+until the next boot of a firmware with this version of the store. A firmware
+with `bitcraze.storage` 0.1 does not know pending values: after a
+downgrade, it keeps one until the persistent storage is reformatted. It
+never reads it as a script.
 
 ## Firmware configuration
 
 | Kconfig | Default | Meaning |
 |---|---|---|
 | `APISERVICE_STORAGE` | y | Build the store and the `cf:stm32` endpoint. |
-| `APISERVICE_STORAGE_MAX_SCRIPT` | 180 | 16 to 208. Largest steps size of one script. The whole `storage.write` must also fit a 256-byte API Service message: 18 bytes of `CMD` overhead, a script_id of up to 61 bytes, then the steps. The range keeps a default script (empty name, 30-byte script_id at most) of this size within the message; a script with a long name has less room. |
-| `APISERVICE_STORAGE_BYTES` | 1024 | 256 to 4096. Budget for all scripts, with their kve header and key, see [Budget](#budget). |
+| `APISERVICE_STORAGE_MAX_SCRIPT` | 1024 | 16 to 2048, and at most `APISERVICE_STORAGE_BYTES`. Largest steps size of one script. |
+| `APISERVICE_STORAGE_MAX_STEPS` | 40 | 1 to 47. Most steps in one script. Each step of each script takes 2 bytes of RAM for its results; 47 is the most whose results group fits one response. |
+| `APISERVICE_STORAGE_BYTES` | 2048 | 256 to 4096. Budget for all scripts, with their kve header and key, see [Budget](#budget). |
 | `APISERVICE_STORAGE_MAX_SCRIPTS` | 8 | 1 to 32. Number of scripts. |
 | `APISERVICE_STORAGE_POLL_MS` | 100 | 10 to 10000. Readiness check period for replay. |
 | `APISERVICE_STORAGE_BUSY_RETRY_MS` | 100 | 10 to 1000. Delay before sending again a step answered `busy`. |
 | `APISERVICE_STORAGE_BUSY_TIMEOUT_MS` | 3000 | 0 to 30000. How long a step is retried while answered `busy`, from its first send. 0 turns retrying off. |
+| `APISERVICE_STORAGE_WRITE_TIMEOUT_MS` | 10000 | 1000 to 60000. Idle time that aborts a write session, see [Write sessions](#write-sessions). |

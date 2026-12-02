@@ -27,8 +27,8 @@
  * local endpoint's dispatcher, the real router, fake endpoints and a fake
  * persistent storage.
  *
- * The expected sizes assume the Kconfig defaults: 180-byte scripts, a
- * 1024-byte budget and 8 scripts.
+ * The expected sizes assume the Kconfig defaults: 1024-byte scripts of up to
+ * 40 steps, a 2048-byte budget, 8 scripts and a 10 s write session timeout.
  *
  * @file
  */
@@ -48,9 +48,11 @@
 void vPortEnterCritical(void) {}
 void vPortExitCritical(void) {}
 
-#define BUDGET 1024u
-#define MAX_SCRIPT 180u
+#define BUDGET 2048u
+#define MAX_SCRIPT 1024u
+#define MAX_STEPS 40u
 #define MAX_SCRIPTS 8u
+#define WRITE_TIMEOUT_MS 10000u
 
 /** The longest target path and a 31-byte name, the longest; script_id of 61 bytes. */
 #define LONG_PATH "deck:a234567890123456789012"
@@ -61,30 +63,44 @@ void vPortExitCritical(void) {}
 
 typedef struct {
   bool present;
+  bool pending;          ///< A streamed value not committed yet: invisible.
   char key[16];
-  uint8_t data[300];
+  uint8_t data[2200];
   size_t length;
 } FakeEntry;
 
 static FakeEntry entries[32];
-static bool failStores;
-/** The next store that appends fails, after kve already removed the old value. */
-static bool failAppend;
+/** kve cannot make room for the pending value. */
+static bool failStreamBegin;
+static bool failStreamWrite;
+/** The commit fails before it touches the live value. */
+static bool failStreamCommit;
+/** The commit removes the live value, then fails to make the new one live. */
+static bool failStreamCommitLate;
+/** Streamed stores begun. */
 static unsigned stores;
+static unsigned fetches;
+static unsigned streamWrites;
 
-static FakeEntry *findEntry(const char *key) {
+static FakeEntry *findEntryOf(const char *key, bool pending) {
   for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
-    if (entries[i].present && strcmp(entries[i].key, key) == 0) {
+    if (entries[i].present && entries[i].pending == pending &&
+        strcmp(entries[i].key, key) == 0) {
       return &entries[i];
     }
   }
   return NULL;
 }
 
+static FakeEntry *findEntry(const char *key) {
+  return findEntryOf(key, false);
+}
+
 static FakeEntry *newEntry(const char *key, size_t length) {
   for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
     if (!entries[i].present) {
       entries[i].present = true;
+      entries[i].pending = false;
       snprintf(entries[i].key, sizeof(entries[i].key), "%s", key);
       entries[i].length = length;
       memset(entries[i].data, 0xff, sizeof(entries[i].data));
@@ -95,32 +111,9 @@ static FakeEntry *newEntry(const char *key, size_t length) {
   return NULL;
 }
 
-bool storageStore(const char *key, const void *buffer, size_t length) {
-  stores++;
-  TEST_ASSERT_LESS_OR_EQUAL(sizeof(entries[0].data), length);
-  if (failStores) {
-    return false;
-  }
-  // Like kve: a value of the same length is rewritten in place; one of
-  // another length is removed (a hole), then appended, which can fail.
-  FakeEntry *entry = findEntry(key);
-  if (entry == NULL || entry->length != length) {
-    if (entry != NULL) {
-      entry->present = false;
-    }
-    if (failAppend) {
-      failAppend = false;
-      return false;
-    }
-    entry = newEntry(key, length);
-  }
-  memcpy(entry->data, buffer, length);
-  return true;
-}
-
 bool storageForeach(const char *prefix, storageFunc_t func) {
   for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
-    if (entries[i].present && strncmp(entries[i].key, prefix, strlen(prefix)) == 0) {
+    if (entries[i].present && !entries[i].pending && strncmp(entries[i].key, prefix, strlen(prefix)) == 0) {
       const size_t length = entries[i].length < 8u ? entries[i].length : 8u;
       if (!func(entries[i].key, entries[i].data, length)) {
         return false;
@@ -130,13 +123,78 @@ bool storageForeach(const char *prefix, storageFunc_t func) {
   return true;
 }
 
-size_t storageFetch(const char *key, void *buffer, size_t length) {
+size_t storageFetchAt(const char *key, size_t offset, void *buffer, size_t length) {
+  fetches++;
   const FakeEntry *entry = findEntry(key);
-  if (entry == NULL) {
+  if (entry == NULL || offset >= entry->length) {
     return 0u;
   }
-  const size_t count = entry->length < length ? entry->length : length;
-  memcpy(buffer, entry->data, count);
+  const size_t left = entry->length - offset;
+  const size_t count = left < length ? left : length;
+  memcpy(buffer, &entry->data[offset], count);
+  return count;
+}
+
+bool storageGetSize(const char *key, size_t *size) {
+  const FakeEntry *entry = findEntry(key);
+  if (entry == NULL) {
+    return false;
+  }
+  *size = entry->length;
+  return true;
+}
+
+bool storageStreamAbort(const char *key) {
+  FakeEntry *entry = findEntryOf(key, true);
+  if (entry != NULL) {
+    entry->present = false;
+  }
+  return true;
+}
+
+bool storageStreamBegin(const char *key, size_t length) {
+  stores++;
+  TEST_ASSERT_LESS_OR_EQUAL(sizeof(entries[0].data), length);
+  storageStreamAbort(key);
+  if (failStreamBegin) {
+    return false;
+  }
+  FakeEntry *entry = newEntry(key, length);
+  entry->pending = true;
+  return true;
+}
+
+bool storageStreamWrite(const char *key, size_t offset, const void *data, size_t length) {
+  streamWrites++;
+  FakeEntry *entry = findEntryOf(key, true);
+  if (entry == NULL || failStreamWrite || offset > entry->length || length > entry->length - offset) {
+    return false;
+  }
+  memcpy(&entry->data[offset], data, length);
+  return true;
+}
+
+bool storageStreamCommit(const char *key) {
+  FakeEntry *entry = findEntryOf(key, true);
+  if (entry == NULL || failStreamCommit) {
+    return false;
+  }
+  FakeEntry *live = findEntry(key);
+  if (live != NULL) {
+    live->present = false;
+  }
+  if (failStreamCommitLate) {
+    return false;
+  }
+  entry->pending = false;
+  return true;
+}
+
+static unsigned pendingCount(void) {
+  unsigned count = 0u;
+  for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
+    count += (entries[i].present && entries[i].pending) ? 1u : 0u;
+  }
   return count;
 }
 
@@ -173,7 +231,7 @@ static void putEntry(const char *key, const uint8_t *data, size_t length) {
 static unsigned entryCount(void) {
   unsigned count = 0u;
   for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
-    count += entries[i].present ? 1u : 0u;
+    count += (entries[i].present && !entries[i].pending) ? 1u : 0u;
   }
   return count;
 }
@@ -268,7 +326,7 @@ static void initEndpoint(ApiserviceEndpoint *endpoint, const char *path, FakePro
   endpoint->path = path;
   endpoint->ops = &fakeOps;
   endpoint->context = fake;
-  // Any step fits; a test lowers it to the Camera Deck's 64 bytes.
+  // Any step fits; a test lowers it to the Camera Deck's 85 bytes.
   endpoint->maxRequest = 256u;
   endpoint->maxResponse = 64u;
   fake->ready = true;
@@ -294,7 +352,7 @@ static const uint8_t stepExposure[] = {
 };
 
 typedef struct {
-  uint8_t bytes[256];
+  uint8_t bytes[2200];
   size_t length;
 } Buffer;
 
@@ -465,6 +523,155 @@ static uint32_t costOf(size_t idLength, size_t stepsLength) {
   return (uint32_t)(3u + 5u + idLength + stepsLength);
 }
 
+// ---- Write sessions and paged reads ----
+
+/** Most step bytes a storage.write_chunk carries. */
+#define CHUNK_ROOM 229u
+
+static uint8_t beginWrite(const uint8_t *id, size_t idLength, size_t size) {
+  Buffer argument = {.length = 0};
+  append(&argument, id, idLength);
+  appendByte(&argument, (uint8_t)size);
+  appendByte(&argument, (uint8_t)(size >> 8));
+  command("storage.write_begin", &argument);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_U8, &length);
+  TEST_ASSERT_EQUAL_UINT(1u, length);
+  TEST_ASSERT_NOT_EQUAL(0u, data[0]);
+  return data[0];
+}
+
+static void beginWriteRaw(const uint8_t *id, size_t idLength, size_t size) {
+  Buffer argument = {.length = 0};
+  append(&argument, id, idLength);
+  appendByte(&argument, (uint8_t)size);
+  appendByte(&argument, (uint8_t)(size >> 8));
+  command("storage.write_begin", &argument);
+}
+
+static void writeChunk(uint8_t token, size_t offset, const uint8_t *steps, size_t length) {
+  Buffer argument = {.length = 0};
+  appendByte(&argument, token);
+  appendByte(&argument, (uint8_t)offset);
+  appendByte(&argument, (uint8_t)(offset >> 8));
+  append(&argument, steps, length);
+  command("storage.write_chunk", &argument);
+}
+
+static void writeCommit(uint8_t token, uint32_t crc) {
+  Buffer argument = {.length = 0};
+  appendByte(&argument, token);
+  for (int i = 0; i < 4; i++) {
+    appendByte(&argument, (uint8_t)(crc >> (8 * i)));
+  }
+  command("storage.write_commit", &argument);
+}
+
+static void writeAbort(uint8_t token) {
+  request(APISERVICE_KIND_CMD, "storage.write_abort", APISERVICE_TYPE_U8, &token, 1u);
+}
+
+/** Size of the chunk from at: whole steps, as many as fit the chunk room. */
+static size_t chunkAt(const Buffer *steps, size_t at) {
+  size_t end = at;
+  while (end < steps->length && end + 1u + steps->bytes[end] - at <= CHUNK_ROOM) {
+    end += 1u + steps->bytes[end];
+  }
+  TEST_ASSERT_GREATER_THAN(at, end);
+  return end - at;
+}
+
+/** Send the chunks of a session, each answered OK. */
+static void writeChunks(uint8_t token, const Buffer *steps) {
+  for (size_t at = 0u; at < steps->length;) {
+    const size_t length = chunkAt(steps, at);
+    writeChunk(token, at, &steps->bytes[at], length);
+    assertOk();
+    at += length;
+  }
+}
+
+/** Write a script with a write session, as a client does. */
+static void streamScript(const uint8_t *id, size_t idLength, const Buffer *steps) {
+  const uint8_t token = beginWrite(id, idLength, steps->length);
+  writeChunks(token, steps);
+  writeCommit(token, crc32CalculateBuffer(steps->bytes, steps->length));
+  assertOk();
+}
+
+/** Read a script page by page, as a client does; check each page's CRC. */
+static uint32_t readPaged(const uint8_t *id, size_t idLength, Buffer *out) {
+  out->length = 0u;
+  uint32_t crc = 0u;
+  uint8_t first = 0u;
+  for (;;) {
+    Buffer argument = {.length = 0};
+    append(&argument, id, idLength);
+    appendByte(&argument, first);
+    command("storage.read", &argument);
+    size_t length;
+    const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+    TEST_ASSERT_GREATER_OR_EQUAL(4u, length);
+    const uint32_t pageCrc = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+                             ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+    if (first > 0u) {
+      TEST_ASSERT_EQUAL_HEX32(crc, pageCrc);
+    }
+    crc = pageCrc;
+    if (length == 4u) {
+      return crc;
+    }
+    // Count the whole steps of the page.
+    for (size_t at = 4u; at < length; at += 1u + data[at]) {
+      first++;
+    }
+    append(out, &data[4], length - 4u);
+  }
+}
+
+/** A paged read gives the steps and their CRC. */
+static void assertReadPaged(const uint8_t *id, size_t idLength, const Buffer *expectedSteps) {
+  Buffer steps;
+  const uint32_t crc = readPaged(id, idLength, &steps);
+  TEST_ASSERT_EQUAL_HEX32(crc32CalculateBuffer(expectedSteps->bytes, expectedSteps->length), crc);
+  TEST_ASSERT_EQUAL_UINT(expectedSteps->length, steps.length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(expectedSteps->bytes, steps.bytes, steps.length);
+}
+
+/**
+ * Steps of exactly total bytes: 200-byte SET steps with a bytes value, and
+ * the rest in a last, smaller one of at least 7 bytes.
+ */
+static void fillSteps(Buffer *steps, size_t total) {
+  const size_t start = steps->length;
+  while (steps->length - start + 200u + 7u <= total) {
+    setStepBytes(steps, "x", 193u);
+  }
+  const size_t left = total - (steps->length - start);
+  if (left > 0u) {
+    TEST_ASSERT_GREATER_OR_EQUAL(7u, left);
+    TEST_ASSERT_LESS_OR_EQUAL(CHUNK_ROOM, left);
+    setStepBytes(steps, "x", (uint8_t)(left - 7u));
+  }
+  TEST_ASSERT_EQUAL_UINT(total, steps->length - start);
+}
+
+/** count steps of 5 bytes: CMD x without value. */
+static void tinySteps(Buffer *steps, unsigned count) {
+  for (unsigned i = 0; i < count; i++) {
+    const uint8_t step[] = {4u, APISERVICE_KIND_CMD, 0u, 1u, 'x'};
+    append(steps, step, sizeof(step));
+  }
+}
+
+static uint32_t pollAtMs;
+
+/** Run the store's poll, as the local task does every 100 ms. */
+static void poll(void) {
+  pollAtMs += 100u;
+  apiserviceLocalPollForTest(pollAtMs);
+}
+
 // ---- Setup ----
 
 static void boot(void) {
@@ -474,10 +681,15 @@ static void boot(void) {
 
 void setUp(void) {
   memset(entries, 0, sizeof(entries));
+  pollAtMs = 0u;
   formatCount = 0u;
-  failStores = false;
-  failAppend = false;
+  failStreamBegin = false;
+  failStreamWrite = false;
+  failStreamCommit = false;
+  failStreamCommitLate = false;
   stores = 0u;
+  fetches = 0u;
+  streamWrites = 0u;
   apiserviceResetForTest();
   apiserviceLocalResetForTest();
   apiserviceStorageResetForTest();
@@ -504,7 +716,7 @@ void testSchemaModulesGoldenBytes(void) {
   const uint8_t expected[] = {
     1u, 7u, 's', 't', 'o', 'r', 'a', 'g', 'e',
     16u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 's', 't', 'o', 'r', 'a', 'g', 'e',
-    0u, 1u,
+    0u, 2u,
   };
   assertBytes(expected, sizeof(expected));
 }
@@ -612,13 +824,14 @@ void testBadScriptIdsAreInvalid(void) {
   writeScript(truncated, sizeof(truncated), NULL);
   assertError(APISERVICE_ERROR_INVALID_VALUE, NULL);
 
-  // read, run and results take exactly one script_id.
+  // run and results take exactly one script_id, read takes a first step too.
   Buffer trailing = {.length = 0};
   append(&trailing, camDefault, sizeof(camDefault));
   appendByte(&trailing, 0u);
-  command("storage.read", &trailing);
-  assertError(APISERVICE_ERROR_INVALID_VALUE, NULL);
   command("storage.results", &trailing);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, NULL);
+  appendByte(&trailing, 0u);
+  command("storage.read", &trailing);
   assertError(APISERVICE_ERROR_INVALID_VALUE, NULL);
   TEST_ASSERT_EQUAL_UINT8(0u, getCount());
 }
@@ -709,17 +922,12 @@ void testNonPrintablePathsAreInvalid(void) {
 }
 
 void testScriptTooLarge(void) {
-  Buffer steps = {.length = 0};
-  // 1 + 3 + 1 + 2 + 174 = 181 bytes.
-  setStepBytes(&steps, "x", 174u);
-  TEST_ASSERT_EQUAL_UINT(MAX_SCRIPT + 1u, steps.length);
-  writeScript(camDefault, sizeof(camDefault), &steps);
+  beginWriteRaw(camDefault, sizeof(camDefault), MAX_SCRIPT + 1u);
   assertError(APISERVICE_ERROR_INVALID_VALUE, "script too large");
 
-  steps.length = 0;
-  setStepBytes(&steps, "x", 173u);
-  writeScript(camDefault, sizeof(camDefault), &steps);
-  assertOk();
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, MAX_SCRIPT);
+  streamScript(camDefault, sizeof(camDefault), &steps);
   TEST_ASSERT_EQUAL_UINT16(BUDGET - costOf(sizeof(camDefault), MAX_SCRIPT),
                            getU16Value("storage.free"));
 }
@@ -928,8 +1136,8 @@ void testRewriteReplacesTheBlobUnderTheSameKey(void) {
   assertOk();
   writeScript(camDefault, sizeof(camDefault), &v2);
   assertOk();
-  // One put per write, under the slot's single key, and the blob is the
-  // storage.write argument: [script_id, steps].
+  // One streamed store per write, under the slot's single key, and the blob
+  // is the storage.write argument: [script_id, steps].
   TEST_ASSERT_EQUAL_UINT(2u, stores);
   TEST_ASSERT_EQUAL_UINT(1u, entryCount());
   const FakeEntry *entry = findEntry("aps/0");
@@ -989,10 +1197,20 @@ void testDeleteRemovesTheKey(void) {
 
 void testStorageWriteFailureIsInternalError(void) {
   const Buffer steps = goldenSteps();
-  failStores = true;
+  failStreamWrite = true;
   writeScript(camDefault, sizeof(camDefault), &steps);
-  assertError(APISERVICE_ERROR_INTERNAL_ERROR, NULL);
+  assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage write failed");
   TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+}
+
+void testNoRoomInPersistentStorageIsAStableRefusal(void) {
+  const Buffer steps = goldenSteps();
+  failStreamBegin = true;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "not enough room in persistent storage");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+  TEST_ASSERT_EQUAL_UINT16(BUDGET, getU16Value("storage.free"));
 }
 
 void testFailedWriteKeepsTheResults(void) {
@@ -1001,31 +1219,51 @@ void testFailedWriteKeepsTheResults(void) {
   Buffer argument = {.length = 0};
   append(&argument, camDefault, sizeof(camDefault));
   command("storage.run", &argument);
-  failStores = true;
+  failStreamCommit = true;
   writeScript(camDefault, sizeof(camDefault), &steps);
   assertError(APISERVICE_ERROR_INTERNAL_ERROR, NULL);
   command("storage.results", &argument);
   TEST_ASSERT_EQUAL_UINT8(2u, response[4 + sizeof(camDefault)]);
 }
 
-void testFailedReplaceOfAnotherSizeMayLoseTheScript(void) {
-  // The store treats a kve put as atomic. kve is not: it removes a value of
-  // another length before appending the new one, and the append can fail,
-  // for example when kve, shared with the parameters, is full.
+void testFailedReplaceKeepsTheOldScript(void) {
   Buffer v1 = {.length = 0};
   setStepU8(&v1, "a.b", 0, 1);
-  Buffer same = {.length = 0};
-  setStepU8(&same, "a.b", 0, 2);
-  Buffer longer = goldenSteps();
+  const Buffer longer = goldenSteps();
   writeScript(camDefault, sizeof(camDefault), &v1);
   assertOk();
 
-  // The same length is rewritten in place: no append to fail.
-  failAppend = true;
-  writeScript(camDefault, sizeof(camDefault), &same);
-  assertOk();
-  assertRead(camDefault, sizeof(camDefault), &same);
+  // kve has no room for the new script: the old one stays.
+  failStreamBegin = true;
+  writeScript(camDefault, sizeof(camDefault), &longer);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "not enough room in persistent storage");
+  assertRead(camDefault, sizeof(camDefault), &v1);
+  failStreamBegin = false;
 
+  // Its writes or its commit fail: the old one stays.
+  failStreamWrite = true;
+  writeScript(camDefault, sizeof(camDefault), &longer);
+  assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage write failed");
+  assertRead(camDefault, sizeof(camDefault), &v1);
+  failStreamWrite = false;
+  failStreamCommit = true;
+  writeScript(camDefault, sizeof(camDefault), &longer);
+  assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage write failed");
+  assertRead(camDefault, sizeof(camDefault), &v1);
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  TEST_ASSERT_EQUAL_UINT16(BUDGET - costOf(sizeof(camDefault), v1.length),
+                           getU16Value("storage.free"));
+}
+
+void testCommitThatFailsAfterRemovingTheOldScriptIsSeen(void) {
+  Buffer v1 = {.length = 0};
+  setStepU8(&v1, "a.b", 0, 1);
+  const Buffer longer = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &v1);
+  assertOk();
+
+  // kve removed the old value, then failed its last write.
+  failStreamCommitLate = true;
   writeScript(camDefault, sizeof(camDefault), &longer);
   assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage write failed");
   TEST_ASSERT_EQUAL_UINT8(0u, getCount());
@@ -1185,27 +1423,27 @@ void testMalformedWriteToAnOfflineTargetIsStillInvalid(void) {
 // ---- Boot ----
 
 void testStepLargerThanTheTargetMaxRequestIsRefused(void) {
-  // Like the Camera Deck: requests of up to 64 bytes.
-  camEndpoint.maxRequest = 64u;
+  // Like the Camera Deck: requests of up to 85 bytes.
+  camEndpoint.maxRequest = 85u;
   Buffer steps = {.length = 0};
   setStepU8(&steps, "a.b", 0, 1);
-  setStepBytes(&steps, "camera.x", 52u); // A 65-byte request.
+  setStepBytes(&steps, "camera.x", 73u); // An 86-byte request.
   writeScript(camDefault, sizeof(camDefault), &steps);
   assertError(APISERVICE_ERROR_INVALID_VALUE, "step too large for target");
   TEST_ASSERT_EQUAL_UINT(0u, stores);
   TEST_ASSERT_EQUAL_UINT8(0u, getCount());
 
-  // 64 bytes fit.
+  // 85 bytes fit.
   steps.length = 0u;
   setStepU8(&steps, "a.b", 0, 1);
-  setStepBytes(&steps, "camera.x", 51u);
+  setStepBytes(&steps, "camera.x", 72u);
   writeScript(camDefault, sizeof(camDefault), &steps);
   assertOk();
   TEST_ASSERT_EQUAL_UINT8(1u, getCount());
 }
 
 static void putBlob(const char *key, const uint8_t *id, size_t idLength, const Buffer *steps) {
-  uint8_t data[300];
+  uint8_t data[2300];
   memcpy(data, id, idLength);
   memcpy(&data[idLength], steps->bytes, steps->length);
   putEntry(key, data, idLength + steps->length);
@@ -1272,40 +1510,42 @@ void testBootDeletesBlobsTheStoreCannotUse(void) {
 // ---- Budget and slots ----
 
 void testBudgetExhaustion(void) {
-  // 180-byte steps and 14-byte script_ids: 3 + 5 + 14 + 180 = 202 bytes each,
-  // so 5 fit the 1024-byte budget, with 14 bytes left.
+  // 386-byte steps and 14-byte script_ids: 3 + 5 + 14 + 386 = 408 bytes each,
+  // so 5 fit the 2048-byte budget, with 8 bytes left.
   Buffer steps = {.length = 0};
-  setStepBytes(&steps, "x", 173u);
+  setStepBytes(&steps, "x", 186u);
+  setStepBytes(&steps, "x", 186u);
+  TEST_ASSERT_EQUAL_UINT(386u, steps.length);
   const char *names[] = {"a", "b", "c", "d", "e", "f"};
   for (size_t i = 0; i < 5u; i++) {
     Buffer id = {.length = 0};
     scriptId(&id, "deck:bcCam", names[i]);
-    writeScript(id.bytes, id.length, &steps);
-    assertOk();
+    streamScript(id.bytes, id.length, &steps);
   }
-  TEST_ASSERT_EQUAL_UINT16(BUDGET - 5u * costOf(14u, 180u), getU16Value("storage.free"));
-  TEST_ASSERT_EQUAL_UINT16(14u, getU16Value("storage.free"));
+  TEST_ASSERT_EQUAL_UINT16(BUDGET - 5u * costOf(14u, 386u), getU16Value("storage.free"));
+  TEST_ASSERT_EQUAL_UINT16(8u, getU16Value("storage.free"));
   Buffer sixth = {.length = 0};
   scriptId(&sixth, "deck:bcCam", names[5]);
-  writeScript(sixth.bytes, sixth.length, &steps);
+  beginWriteRaw(sixth.bytes, sixth.length, steps.length);
   assertError(APISERVICE_ERROR_COMMAND_REJECTED, "storage full");
   TEST_ASSERT_EQUAL_UINT8(5u, getCount());
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
 
   // A rewrite only needs room for the difference: the same size goes in a
   // full store,
   Buffer first = {.length = 0};
   scriptId(&first, "deck:bcCam", names[0]);
   Buffer changed = {.length = 0};
-  setStepBytes(&changed, "y", 173u);
-  writeScript(first.bytes, first.length, &changed);
-  assertOk();
-  TEST_ASSERT_EQUAL_UINT16(14u, getU16Value("storage.free"));
+  setStepBytes(&changed, "y", 186u);
+  setStepBytes(&changed, "y", 186u);
+  streamScript(first.bytes, first.length, &changed);
+  TEST_ASSERT_EQUAL_UINT16(8u, getU16Value("storage.free"));
 
   // a shrink frees bytes for another script,
   Buffer shrunk = {.length = 0};
-  setStepBytes(&shrunk, "y", 163u);
-  writeScript(first.bytes, first.length, &shrunk);
-  assertOk();
+  setStepBytes(&shrunk, "y", 186u);
+  setStepBytes(&shrunk, "y", 170u);
+  streamScript(first.bytes, first.length, &shrunk);
   TEST_ASSERT_EQUAL_UINT16(24u, getU16Value("storage.free"));
   Buffer small = {.length = 0};
   setStepU8(&small, "a", 0, 1);
@@ -1316,9 +1556,9 @@ void testBudgetExhaustion(void) {
   TEST_ASSERT_EQUAL_UINT16(2u, getU16Value("storage.free"));
 
   // and growing by more than is left is refused, the script unchanged.
-  writeScript(first.bytes, first.length, &changed);
+  beginWriteRaw(first.bytes, first.length, changed.length);
   assertError(APISERVICE_ERROR_COMMAND_REJECTED, "storage full");
-  assertRead(first.bytes, first.length, &shrunk);
+  assertReadPaged(first.bytes, first.length, &shrunk);
   TEST_ASSERT_EQUAL_UINT16(2u, getU16Value("storage.free"));
 }
 
@@ -2076,15 +2316,13 @@ void testLongNameScriptAtTheMessageLimit(void) {
   assertOk();
   assertRead(id.bytes, id.length, &steps);
 
-  // A default script of max_script bytes still fits, on the longest path.
+  // A script of max_script bytes is written in chunks, whatever its name.
   Buffer defaultId = {.length = 0};
-  scriptId(&defaultId, LONG_PATH, "");
+  scriptId(&defaultId, LONG_PATH, LONG_NAME("b"));
   Buffer largest = {.length = 0};
-  setStepBytes(&largest, "x", 173u);
-  TEST_ASSERT_EQUAL_UINT(MAX_SCRIPT, largest.length);
-  writeScript(defaultId.bytes, defaultId.length, &largest);
-  assertOk();
-  assertRead(defaultId.bytes, defaultId.length, &largest);
+  fillSteps(&largest, MAX_SCRIPT);
+  streamScript(defaultId.bytes, defaultId.length, &largest);
+  assertReadPaged(defaultId.bytes, defaultId.length, &largest);
 
   TEST_ASSERT_EQUAL_UINT8(2u, getCount());
   TEST_ASSERT_EQUAL_UINT16(BUDGET - costOf(id.length, steps.length) -
@@ -2136,4 +2374,593 @@ void testConsoleLineHoldsTheLongestNames(void) {
                                      ": operation_not_supported, 0 skipped\n",
                            lines[0]);
 #undef LONG_STEP_PATH
+}
+
+// ---- Write sessions ----
+
+void testMaxSteps(void) {
+  request(APISERVICE_KIND_GET, "storage.max_steps", -1, NULL, 0u);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_U8, &length);
+  TEST_ASSERT_EQUAL_UINT(1u, length);
+  TEST_ASSERT_EQUAL_UINT8(MAX_STEPS, data[0]);
+}
+
+void testStreamedScriptIsReadBackInPages(void) {
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, MAX_SCRIPT);
+  streamScript(camMySettings, sizeof(camMySettings), &steps);
+
+  TEST_ASSERT_EQUAL_UINT(1u, stores);
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  TEST_ASSERT_EQUAL_UINT8(1u, getCount());
+  TEST_ASSERT_EQUAL_UINT16(BUDGET - costOf(sizeof(camMySettings), MAX_SCRIPT),
+                           getU16Value("storage.free"));
+  // The same layout as a one-shot write: [script_id, steps] under aps/0.
+  const FakeEntry *entry = findEntry("aps/0");
+  TEST_ASSERT_NOT_NULL(entry);
+  TEST_ASSERT_EQUAL_UINT(sizeof(camMySettings) + MAX_SCRIPT, entry->length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(camMySettings, entry->data, sizeof(camMySettings));
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(steps.bytes, &entry->data[sizeof(camMySettings)], steps.length);
+
+  uint32_t crc;
+  uint16_t size;
+  listFirst(&crc, &size, sizeof(camMySettings));
+  TEST_ASSERT_EQUAL_HEX32(crc32CalculateBuffer(steps.bytes, steps.length), crc);
+  TEST_ASSERT_EQUAL_UINT16(MAX_SCRIPT, size);
+  assertReadPaged(camMySettings, sizeof(camMySettings), &steps);
+  TEST_ASSERT_TRUE(apiserviceStorageBuffersAreClearForTest());
+}
+
+void testReadWithoutFirstRefusesAScriptLargerThanOneAnswer(void) {
+  Buffer steps = {.length = 0};
+  // 248 bytes fit an answer with the CRC, 249 do not.
+  fillSteps(&steps, 248u);
+  streamScript(camDefault, sizeof(camDefault), &steps);
+  assertRead(camDefault, sizeof(camDefault), &steps);
+
+  steps.length = 0;
+  fillSteps(&steps, 249u);
+  streamScript(camDefault, sizeof(camDefault), &steps);
+  Buffer argument = {.length = 0};
+  append(&argument, camDefault, sizeof(camDefault));
+  command("storage.read", &argument);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "script too large for one read");
+  assertReadPaged(camDefault, sizeof(camDefault), &steps);
+}
+
+void testPagedReadFromAnyStepPastTheEndAndOfAnUnknownScript(void) {
+  Buffer steps = {.length = 0};
+  tinySteps(&steps, 3u);
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  const uint32_t crc = crc32CalculateBuffer(steps.bytes, steps.length);
+
+  for (uint8_t first = 0u; first <= 4u; first++) {
+    Buffer argument = {.length = 0};
+    append(&argument, camDefault, sizeof(camDefault));
+    appendByte(&argument, first);
+    command("storage.read", &argument);
+    Buffer expected = {.length = 0};
+    for (int i = 0; i < 4; i++) {
+      appendByte(&expected, (uint8_t)(crc >> (8 * i)));
+    }
+    if (first < 3u) {
+      append(&expected, &steps.bytes[5u * first], 5u * (3u - first));
+    }
+    assertBytes(expected.bytes, expected.length);
+  }
+
+  Buffer unknown = {.length = 0};
+  append(&unknown, camMySettings, sizeof(camMySettings));
+  appendByte(&unknown, 0u);
+  command("storage.read", &unknown);
+  const uint8_t zero[] = {0, 0, 0, 0};
+  assertBytes(zero, sizeof(zero));
+}
+
+void testPagedReadMasksSecrets(void) {
+  Buffer steps = {.length = 0};
+  Buffer masked = {.length = 0};
+  for (int i = 0; i < 5; i++) {
+    setStepBytes(&steps, "x", 150u);
+    setStepBytes(&masked, "x", 150u);
+    secretStringStep(&steps, "wifi.password", "hunter2hunter2");
+    const uint8_t maskedStep[] = {0x12, 0x02, 0x01, 0x0d, 'w', 'i', 'f', 'i', '.', 'p', 'a',
+                                  's', 's', 'w', 'o', 'r', 'd', 0x00, 0x00};
+    append(&masked, maskedStep, sizeof(maskedStep));
+  }
+  streamScript(camDefault, sizeof(camDefault), &steps);
+
+  assertReadPaged(camDefault, sizeof(camDefault), &masked);
+  uint32_t crc;
+  uint16_t size;
+  listFirst(&crc, &size, sizeof(camDefault));
+  TEST_ASSERT_EQUAL_HEX32(crc32CalculateBuffer(masked.bytes, masked.length), crc);
+  TEST_ASSERT_EQUAL_UINT16(masked.length, size);
+  TEST_ASSERT_TRUE(apiserviceStorageBuffersAreClearForTest());
+}
+
+void testTheOldScriptStaysLiveUntilTheCommit(void) {
+  const Buffer old = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &old);
+  assertOk();
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "camera.gain", 0, 3);
+
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunks(token, &steps);
+  assertRead(camDefault, sizeof(camDefault), &old);
+  // A run between chunks runs the old script.
+  runScript(camDefault, sizeof(camDefault));
+  TEST_ASSERT_EQUAL_UINT(2u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT(1u, pendingCount());
+
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertOk();
+  assertRead(camDefault, sizeof(camDefault), &steps);
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  // A commit does not run the script, and clears the results.
+  TEST_ASSERT_EQUAL_UINT(2u, cam.submits);
+  results(camDefault, sizeof(camDefault));
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  TEST_ASSERT_EQUAL_UINT(sizeof(camDefault) + 1u, length);
+  TEST_ASSERT_EQUAL_UINT8(0u, data[sizeof(camDefault)]);
+}
+
+void testBeginChecksInOrder(void) {
+  const uint8_t contractId[] = {0x01, 0x03, 'a', '.', 'b', 0x00};
+  beginWriteRaw(contractId, sizeof(contractId), 10u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "contract targets are not supported yet");
+  Buffer local = {.length = 0};
+  scriptId(&local, "cf:stm32", "");
+  beginWriteRaw(local.bytes, local.length, 10u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "cannot target cf:stm32");
+  command("storage.write_begin", &(Buffer){.bytes = {0x00, 0x01, 'a', 0x00, 0x05}, .length = 5});
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "expected script_id and size");
+
+  cam.ready = false;
+  beginWriteRaw(camDefault, sizeof(camDefault), 0u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "no steps");
+  beginWriteRaw(camDefault, sizeof(camDefault), MAX_SCRIPT + 1u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "script too large");
+  beginWriteRaw(camDefault, sizeof(camDefault), 10u);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  cam.ready = true;
+
+  failStreamBegin = true;
+  beginWriteRaw(camDefault, sizeof(camDefault), 10u);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "not enough room in persistent storage");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  TEST_ASSERT_EQUAL_UINT16(BUDGET, getU16Value("storage.free"));
+  failStreamBegin = false;
+
+  // The id write after the reservation fails.
+  failStreamWrite = true;
+  beginWriteRaw(camDefault, sizeof(camDefault), 10u);
+  assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage write failed");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+}
+
+void testBeginWithoutAFreeSlotIsStorageFull(void) {
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "a", 0, 1);
+  char name[4];
+  for (unsigned i = 0; i < MAX_SCRIPTS; i++) {
+    snprintf(name, sizeof(name), "s%u", i);
+    Buffer id = {.length = 0};
+    scriptId(&id, "deck:x", name);
+    writeScript(id.bytes, id.length, &steps);
+    assertOk();
+  }
+  Buffer id = {.length = 0};
+  scriptId(&id, "deck:x", "more");
+  beginWriteRaw(id.bytes, id.length, steps.length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "storage full");
+}
+
+void testSessionTakesItsSlotAndItsBudget(void) {
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 500u);
+  const uint8_t token = beginWrite(camMySettings, sizeof(camMySettings), steps.length);
+  TEST_ASSERT_EQUAL_UINT16(BUDGET - costOf(sizeof(camMySettings), 500u),
+                           getU16Value("storage.free"));
+  // Another script takes another slot, and sees the session's size.
+  Buffer small = {.length = 0};
+  setStepU8(&small, "a", 0, 1);
+  writeScript(camDefault, sizeof(camDefault), &small);
+  assertOk();
+  TEST_ASSERT_EQUAL_UINT16(BUDGET - costOf(sizeof(camMySettings), 500u) -
+                               costOf(sizeof(camDefault), small.length),
+                           getU16Value("storage.free"));
+  // The other six slots fill up; none takes the session's.
+  Buffer big = {.length = 0};
+  setStepBytes(&big, "x", 200u);
+  for (int i = 0; i < 6; i++) {
+    const char name[2] = {(char)('a' + i), '\0'};
+    Buffer id = {.length = 0};
+    scriptId(&id, "deck:x", name);
+    writeScript(id.bytes, id.length, &big);
+    assertOk();
+  }
+  TEST_ASSERT_EQUAL_UINT8(MAX_SCRIPTS - 1u, getCount());
+  // The session goes on and lands in its own slot.
+  writeChunks(token, &steps);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertOk();
+  assertReadPaged(camMySettings, sizeof(camMySettings), &steps);
+  assertRead(camDefault, sizeof(camDefault), &small);
+}
+
+void testTokensChangeAndAreNeverZero(void) {
+  uint8_t last = 0u;
+  for (int i = 0; i < 300; i++) {
+    const uint8_t token = beginWrite(camDefault, sizeof(camDefault), 10u);
+    TEST_ASSERT_NOT_EQUAL(last, token);
+    last = token;
+    writeAbort(token);
+    assertOk();
+  }
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+}
+
+void testABeginWhileASessionIsOpenIsBusy(void) {
+  const Buffer steps = goldenSteps();
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+
+  // Another begin, of this script or another, waits for the session.
+  beginWriteRaw(camDefault, sizeof(camDefault), steps.length);
+  assertError(APISERVICE_ERROR_BUSY, NULL);
+  beginWriteRaw(camMySettings, sizeof(camMySettings), steps.length);
+  assertError(APISERVICE_ERROR_BUSY, NULL);
+  // A begin that could never succeed gets its own error, not busy.
+  beginWriteRaw(camMySettings, sizeof(camMySettings), 0u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "no steps");
+  cam.ready = false;
+  beginWriteRaw(camDefault, sizeof(camDefault), steps.length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  cam.ready = true;
+  // Neither a wrong value type.
+  request(APISERVICE_KIND_CMD, "storage.write_begin", APISERVICE_TYPE_U8, &token, 1u);
+  assertError(APISERVICE_ERROR_UNSUPPORTED_VALUE_TYPE, NULL);
+  TEST_ASSERT_EQUAL_UINT(1u, pendingCount());
+
+  // The session goes on.
+  writeChunks(token, &steps);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertOk();
+  assertRead(camDefault, sizeof(camDefault), &steps);
+
+  // Once it ended, the same begin succeeds.
+  const uint8_t next = beginWrite(camMySettings, sizeof(camMySettings), steps.length);
+  TEST_ASSERT_NOT_EQUAL(token, next);
+}
+
+void testWrongValueTypesLeaveTheSessionOpen(void) {
+  const Buffer steps = goldenSteps();
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  request(APISERVICE_KIND_CMD, "storage.write_chunk", APISERVICE_TYPE_U8, &token, 1u);
+  assertError(APISERVICE_ERROR_UNSUPPORTED_VALUE_TYPE, NULL);
+  request(APISERVICE_KIND_CMD, "storage.write_commit", APISERVICE_TYPE_U8, &token, 1u);
+  assertError(APISERVICE_ERROR_UNSUPPORTED_VALUE_TYPE, NULL);
+  command("storage.write_abort", &steps);
+  assertError(APISERVICE_ERROR_UNSUPPORTED_VALUE_TYPE, NULL);
+  TEST_ASSERT_EQUAL_UINT(1u, pendingCount());
+
+  writeChunks(token, &steps);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertOk();
+}
+
+void testWrongTokenIsNoWriteSessionAndKeepsTheSession(void) {
+  Buffer steps = goldenSteps();
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunk((uint8_t)(token + 1u), 0u, steps.bytes, steps.length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  writeCommit((uint8_t)(token + 1u), 0u);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  writeAbort((uint8_t)(token + 1u));
+  assertOk();
+
+  writeChunks(token, &steps);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertOk();
+  assertRead(camDefault, sizeof(camDefault), &steps);
+}
+
+/** An error answer to a chunk ends the session and drops its blob. */
+static void assertChunkEndsSession(uint8_t token, size_t offset, const Buffer *chunk,
+                                   const char *detail) {
+  writeChunk(token, offset, chunk->bytes, chunk->length);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, detail);
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  writeChunk(token, offset, chunk->bytes, chunk->length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+}
+
+void testChunkErrorsEndTheSession(void) {
+  const Buffer old = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &old);
+  assertOk();
+  const Buffer steps = goldenSteps();
+
+  uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  assertChunkEndsSession(token, 1u, &steps, "chunk out of order");
+
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length - 1u);
+  assertChunkEndsSession(token, 0u, &steps, "chunk past the declared size");
+
+  Buffer cut = steps;
+  cut.length = steps.length - 1u;
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  assertChunkEndsSession(token, 0u, &cut, "truncated step");
+
+  Buffer empty = {.length = 0};
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  assertChunkEndsSession(token, 0u, &empty, "no steps");
+
+  Buffer flags = {.length = 0};
+  setStepU8(&flags, "a", 0x02, 1);
+  token = beginWrite(camDefault, sizeof(camDefault), flags.length);
+  assertChunkEndsSession(token, 0u, &flags, "unknown step flags");
+
+  camEndpoint.maxRequest = 25u;
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  assertChunkEndsSession(token, 0u, &steps, "step too large for target");
+  camEndpoint.maxRequest = 256u;
+
+  Buffer header = {.length = 0};
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  appendByte(&header, token);
+  appendByte(&header, 0u);
+  command("storage.write_chunk", &header);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "expected session and offset");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+
+  // The old script was never touched.
+  assertRead(camDefault, sizeof(camDefault), &old);
+}
+
+void testStepsAreLimitedToMaxSteps(void) {
+  Buffer steps = {.length = 0};
+  tinySteps(&steps, MAX_STEPS + 1u);
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "too many steps");
+  steps.length -= 5u;
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+
+  // Counted across the chunks.
+  Buffer more = steps;
+  tinySteps(&more, 1u);
+  const uint8_t token = beginWrite(camMySettings, sizeof(camMySettings), more.length);
+  writeChunk(token, 0u, steps.bytes, steps.length);
+  assertOk();
+  writeChunk(token, steps.length, &more.bytes[steps.length], 5u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "too many steps");
+}
+
+void testCommitErrorsEndTheSession(void) {
+  const Buffer old = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &old);
+  assertOk();
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "a", 0, 1);
+  setStepU8(&steps, "b", 0, 2);
+  const uint32_t crc = crc32CalculateBuffer(steps.bytes, steps.length);
+
+  uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunk(token, 0u, steps.bytes, 8u);
+  assertOk();
+  writeCommit(token, crc);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "script incomplete");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  writeCommit(token, crc);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunks(token, &steps);
+  writeCommit(token, crc ^ 1u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "crc mismatch");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunks(token, &steps);
+  command("storage.write_commit", &(Buffer){.bytes = {token, 1, 2}, .length = 3});
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "expected session and crc");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+
+  token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunks(token, &steps);
+  failStreamCommit = true;
+  writeCommit(token, crc);
+  assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage write failed");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+
+  assertRead(camDefault, sizeof(camDefault), &old);
+}
+
+void testCommitNeedsTheTargetOnline(void) {
+  const Buffer old = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &old);
+  assertOk();
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "a", 0, 1);
+
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  cam.ready = false;
+  // Chunks are still taken,
+  writeChunks(token, &steps);
+  // the commit is not.
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  assertRead(camDefault, sizeof(camDefault), &old);
+}
+
+void testWriteAbort(void) {
+  const Buffer steps = goldenSteps();
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeAbort(token);
+  assertOk();
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  writeChunk(token, 0u, steps.bytes, steps.length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  writeAbort(token);
+  assertOk();
+  command("storage.write_abort", &steps);
+  assertError(APISERVICE_ERROR_UNSUPPORTED_VALUE_TYPE, NULL);
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testOneShotWriteOrDeleteOfTheSessionScriptIsBusy(void) {
+  const Buffer old = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &old);
+  assertOk();
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "a", 0, 1);
+
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertError(APISERVICE_ERROR_BUSY, NULL);
+  writeScript(camDefault, sizeof(camDefault), NULL);
+  assertError(APISERVICE_ERROR_BUSY, NULL);
+  // A malformed write still answers its error.
+  Buffer bad = {.length = 0};
+  setStepU8(&bad, "a", 0x02, 1);
+  writeScript(camDefault, sizeof(camDefault), &bad);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "unknown step flags");
+  assertRead(camDefault, sizeof(camDefault), &old);
+  TEST_ASSERT_EQUAL_UINT(1u, pendingCount());
+
+  // A write or delete of another script goes through.
+  writeScript(camMySettings, sizeof(camMySettings), &steps);
+  assertOk();
+  writeScript(camMySettings, sizeof(camMySettings), NULL);
+  assertOk();
+
+  writeChunks(token, &steps);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertOk();
+  assertRead(camDefault, sizeof(camDefault), &steps);
+
+  // Once the session ended, the delete goes through.
+  writeScript(camDefault, sizeof(camDefault), NULL);
+  assertOk();
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testIdleSessionTimesOut(void) {
+  const Buffer steps = goldenSteps();
+  uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  apiserviceStorageAdvanceMsForTest(WRITE_TIMEOUT_MS - 1u);
+  poll();
+  writeChunks(token, &steps);
+  apiserviceStorageAdvanceMsForTest(WRITE_TIMEOUT_MS - 1u);
+  poll();
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertOk();
+
+  token = beginWrite(camMySettings, sizeof(camMySettings), steps.length);
+  apiserviceStorageAdvanceMsForTest(WRITE_TIMEOUT_MS);
+  poll();
+  TEST_ASSERT_EQUAL_UINT(0u, pendingCount());
+  writeChunk(token, 0u, steps.bytes, steps.length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+}
+
+void testTimeSpentRunningDoesNotCountForTheTimeout(void) {
+  const Buffer steps = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  const uint8_t token = beginWrite(camMySettings, sizeof(camMySettings), steps.length);
+  apiserviceStorageAdvanceMsForTest(WRITE_TIMEOUT_MS - 1000u);
+  // A run that takes 3 s of busy retries.
+  cam.busyCount = 30u;
+  runScript(camDefault, sizeof(camDefault));
+  TEST_ASSERT_GREATER_OR_EQUAL(WRITE_TIMEOUT_MS + 1000u, apiserviceStorageNowMsForTest());
+  poll();
+  writeChunks(token, &steps);
+}
+
+void testReformatEndsTheSession(void) {
+  const Buffer steps = goldenSteps();
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  reformat();
+  writeChunk(token, 0u, steps.bytes, steps.length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  TEST_ASSERT_EQUAL_UINT16(BUDGET, getU16Value("storage.free"));
+}
+
+void testRebootDropsTheSession(void) {
+  const Buffer old = goldenSteps();
+  writeScript(camDefault, sizeof(camDefault), &old);
+  assertOk();
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "a", 0, 1);
+  const uint8_t token = beginWrite(camDefault, sizeof(camDefault), steps.length);
+  writeChunks(token, &steps);
+  // kve drops pending values at boot; the store does not see them.
+  boot();
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  assertRead(camDefault, sizeof(camDefault), &old);
+}
+
+void testBootIndexesAStreamedScriptAndRunsItInWindows(void) {
+  Buffer steps = {.length = 0};
+  tinySteps(&steps, MAX_STEPS);
+  streamScript(camDefault, sizeof(camDefault), &steps);
+  boot();
+  TEST_ASSERT_EQUAL_UINT8(1u, getCount());
+
+  fetches = 0u;
+  runScript(camDefault, sizeof(camDefault));
+  TEST_ASSERT_EQUAL_UINT(MAX_STEPS, cam.submits);
+  // A check pass and a send pass, each a single window: not a fetch per step.
+  TEST_ASSERT_EQUAL_UINT(2u, fetches);
+  TEST_ASSERT_TRUE(apiserviceStorageBuffersAreClearForTest());
+}
+
+void testLargeScriptIsReadInAFewWindows(void) {
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, MAX_SCRIPT);
+  streamScript(camDefault, sizeof(camDefault), &steps);
+  fetches = 0u;
+  runScript(camDefault, sizeof(camDefault));
+  // 1037 bytes through a 256-byte window, cut on whole steps, twice.
+  TEST_ASSERT_LESS_OR_EQUAL(2u * 7u, fetches);
+  const unsigned stepCount = (unsigned)(MAX_SCRIPT / 200u + 1u);
+  TEST_ASSERT_EQUAL_UINT(stepCount, cam.submits);
+}
+
+void testBootDeletesAScriptWithTooManySteps(void) {
+  Buffer steps = {.length = 0};
+  tinySteps(&steps, MAX_STEPS + 1u);
+  putBlob("aps/0", camDefault, sizeof(camDefault), &steps);
+  Buffer ok = {.length = 0};
+  tinySteps(&ok, MAX_STEPS);
+  putBlob("aps/1", camMySettings, sizeof(camMySettings), &ok);
+  boot();
+  TEST_ASSERT_EQUAL_UINT8(1u, getCount());
+  TEST_ASSERT_NULL(findEntry("aps/0"));
+  assertRead(camMySettings, sizeof(camMySettings), &ok);
+}
+
+void testCorruptedStreamedScriptSendsNothing(void) {
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 600u);
+  streamScript(camDefault, sizeof(camDefault), &steps);
+  // A byte of the last step changes in the storage.
+  FakeEntry *entry = findEntry("aps/0");
+  entry->data[entry->length - 1u] ^= 0xffu;
+  runScript(camDefault, sizeof(camDefault));
+  TEST_ASSERT_EQUAL_UINT(0u, cam.submits);
+  Buffer argument = {.length = 0};
+  append(&argument, camDefault, sizeof(camDefault));
+  appendByte(&argument, 0u);
+  command("storage.read", &argument);
+  assertError(APISERVICE_ERROR_INTERNAL_ERROR, "storage read failed");
+  TEST_ASSERT_TRUE(apiserviceStorageBuffersAreClearForTest());
 }
