@@ -52,10 +52,10 @@ void vPortExitCritical(void) {}
 #define MAX_SCRIPT 180u
 #define MAX_SCRIPTS 8u
 
-/** The longest target path and a 31-byte name, the longest; script_id of 61 bytes. */
+/** The longest target path and a 40-byte name, the longest; script_id of 70 bytes. */
 #define LONG_PATH "deck:a234567890123456789012"
-#define LONG_NAME(first) first "23456789.123456789_123456789.1"
-#define LONG_ID_LENGTH 61u
+#define LONG_NAME(first) first "23456789.123456789_123456789.123456789."
+#define LONG_ID_LENGTH 70u
 
 // ---- Fake persistent storage ----
 
@@ -596,7 +596,7 @@ void testBadScriptIdsAreInvalid(void) {
 
   Buffer longName = {.length = 0};
   scriptId(&longName, "deck:bcCam", LONG_NAME("ab"));
-  TEST_ASSERT_EQUAL_UINT(3u + 10u + 32u, longName.length);
+  TEST_ASSERT_EQUAL_UINT(3u + 10u + 41u, longName.length);
   writeScript(longName.bytes, longName.length, &steps);
   assertError(APISERVICE_ERROR_INVALID_VALUE, "bad script name");
 
@@ -833,7 +833,7 @@ void testPublishedCrcAndSizeDoNotDependOnSecretValues(void) {
 
 void testListInReplayOrderWithPaging(void) {
   // A record is its script_id + 6 bytes: 16 for the short one, 36 for "",
-  // 67 for a 31-byte name. The first 252-byte page holds 4 of them.
+  // 76 for a 40-byte name. The first 252-byte page holds 4 of them.
   const char *names[] = {LONG_NAME("z"), "", LONG_NAME("b"), LONG_NAME("a"), LONG_NAME("c"),
                          LONG_NAME("d")};
   Buffer steps = {.length = 0};
@@ -912,7 +912,7 @@ void testFirstListPageHoldsWholeRecordsOnly(void) {
   request(APISERVICE_KIND_CMD, "storage.list", APISERVICE_TYPE_U8, &first, 1u);
   size_t length;
   (void)valueData(APISERVICE_TYPE_BYTES, &length);
-  // Records of 61 + 6 = 67 bytes: 3 fit the 252 bytes of a response.
+  // Records of 70 + 6 = 76 bytes: 3 fit the 252 bytes of a response.
   TEST_ASSERT_EQUAL_UINT(3u * (LONG_ID_LENGTH + 6u), length);
 }
 
@@ -1618,7 +1618,7 @@ void testRewriteClearsTheResults(void) {
 }
 
 void testRunAllAnswersOnlyTheGroupsThatFit(void) {
-  // Six CMD steps of 5 bytes, 61-byte script_ids: groups of 61 + 1 + 24 = 86
+  // Six CMD steps of 5 bytes, 70-byte script_ids: groups of 70 + 1 + 24 = 95
   // bytes, so 2 of 4 fit the 252 bytes of a response.
   Buffer steps = {.length = 0};
   const uint8_t cmd[] = {0x04, 0x03, 0x00, 0x01, 'a'};
@@ -2024,7 +2024,7 @@ void testFirstPollAfterBootReplaysReadyEndpoints(void) {
 
 // ---- Script names and message size ----
 
-void testScriptNamesTakeDotsUpTo31Bytes(void) {
+void testScriptNamesTakeDotsUpTo40Bytes(void) {
   const Buffer steps = goldenSteps();
   const char *const names[] = {"camera.exposure", ".", "a.b.c_9", LONG_NAME("x")};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -2064,13 +2064,13 @@ void testScriptNamesTakeDotsUpTo31Bytes(void) {
 }
 
 void testLongNameScriptAtTheMessageLimit(void) {
-  // 18 bytes of CMD overhead + a 61-byte script_id + 177 bytes of steps: the
+  // 18 bytes of CMD overhead + a 70-byte script_id + 168 bytes of steps: the
   // largest storage.write a 256-byte message holds with the longest script_id.
   Buffer id = {.length = 0};
   scriptId(&id, LONG_PATH, LONG_NAME("a"));
   TEST_ASSERT_EQUAL_UINT(LONG_ID_LENGTH, id.length);
   Buffer steps = {.length = 0};
-  setStepBytes(&steps, "x", 170u);
+  setStepBytes(&steps, "x", 161u);
   TEST_ASSERT_EQUAL_UINT(APISERVICE_LOCAL_MAX_MESSAGE - 18u - LONG_ID_LENGTH, steps.length);
   writeScript(id.bytes, id.length, &steps);
   assertOk();

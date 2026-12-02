@@ -107,7 +107,7 @@
 /** script_id: [target_type, path_len, path, name_len, name]. */
 #define TARGET_ENDPOINT 0x00u
 #define TARGET_CONTRACT 0x01u
-#define NAME_MAX_LENGTH 31u
+#define NAME_MAX_LENGTH 40u
 #define SCRIPT_ID_MAX (3u + APISERVICE_ENDPOINT_PATH_MAX_LENGTH + NAME_MAX_LENGTH)
 /** script_id of a default script (empty name) on the longest target path. */
 #define DEFAULT_SCRIPT_ID_MAX (3u + APISERVICE_ENDPOINT_PATH_MAX_LENGTH)
@@ -223,7 +223,7 @@ static void (*printHook)(const char *line);
 /** Format the console line where a test can see it. */
 static void storagePrint(const char *format, ...)
 {
-  // The longest line: a 27-byte path, a 31-byte name, a 47-byte step path.
+  // The longest line: a 27-byte path, a 40-byte name, a 47-byte step path.
   char line[192];
   va_list arguments;
   va_start(arguments, format);

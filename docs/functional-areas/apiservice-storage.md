@@ -79,7 +79,7 @@ that clients can already list such scripts when a later firmware stores them.
   such as `deck:bcCam`. The endpoint must be online when a script with
   steps is written; a delete does not need it, see
   [storage.write](#storagewrite).
-- `name` is 0 to 31 bytes of `[a-z0-9_.]`. The empty name is the endpoint's
+- `name` is 0 to 40 bytes of `[a-z0-9_.]`. The empty name is the endpoint's
   default script. A client that stores a single setting may name its one-step
   script with the setting's path, such as `camera.exposure`; a path outside
   these rules cannot be used as a name.
@@ -274,7 +274,7 @@ this contract version.
 | Limit | Value | Kind |
 |---|---|---|
 | Target path length | 1 to 27 bytes | configuration and validation |
-| Script name length | 0 to 31 bytes of `[a-z0-9_.]` | configuration and validation |
+| Script name length | 0 to 40 bytes of `[a-z0-9_.]` | configuration and validation |
 | Steps size of one script | `storage.max_script`, 180 bytes by default | configuration and validation |
 | API Service message | 256 bytes on `cf:stm32`; the CRTP bridge's `max_message` is 256 bytes or more | configuration and validation |
 | One step's request | the target endpoint's `max_request` | configuration and validation |

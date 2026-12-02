@@ -393,7 +393,7 @@ config APISERVICE_STORAGE_MAX_SCRIPT
         fit a 256-byte API Service message, the message size of cf:stm32 and
         the smallest CRTP_APISERVICE_MAX_MESSAGE with API storage: 18 bytes
         of CMD overhead, the script_id (3 bytes, the target path of up to 27
-        bytes and the name of up to 31 bytes), then the steps. The range
+        bytes and the name of up to 40 bytes), then the steps. The range
         keeps a default script (empty name) of this size within the message
         on any target path; a script with a long name has less room. Clients
         check it when they record a script.
