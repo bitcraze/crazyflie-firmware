@@ -71,6 +71,9 @@
 
 #include "estimator.h"
 #include "estimator_kalman.h"
+#ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+#include "kalman_mahony.h"
+#endif
 #include "system.h"
 #include "log.h"
 #include "param.h"
@@ -140,6 +143,13 @@ static bool robustTdoa = false;
  */
 
 NO_DMA_CCM_SAFE_ZERO_INIT static kalmanCoreData_t coreData;
+
+#ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+static kalmanMahony_t mahony;
+static kalmanMahonyParams_t mahonyParams = KALMAN_MAHONY_DEFAULT_PARAMS;
+static uint8_t mixedAtt = 0;
+static bool mixedActive = false;
+#endif
 
 /**
  * Internal variables. Note that static declaration results in default initialization (to 0)
@@ -245,7 +255,14 @@ static void kalmanTask(void* parameters) {
       axis3fSubSamplerFinalize(&accSubSampler);
       axis3fSubSamplerFinalize(&gyroSubSampler);
 
+      #ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+      const float mahonyDt = (nowMs - coreData.lastPredictionMs) / 1000.0f;
+      #endif
       kalmanCorePredict(&coreData, &coreParams, &accSubSampler.subSample, &gyroSubSampler.subSample, nowMs, quadIsFlying);
+      #ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+      // Keep the companion running while output is disabled, as in FLYINGPEN.
+      kalmanMahonyUpdate(&mahony, &mahonyParams, &accSubSampler.subSample, &gyroSubSampler.subSample, mahonyDt);
+      #endif
       nextPredictionMs = nowMs + PREDICTION_UPDATE_INTERVAL_MS;
 
       STATS_CNT_RATE_EVENT(&predictionCounter);
@@ -280,6 +297,10 @@ static void kalmanTask(void* parameters) {
      */
     xSemaphoreTake(dataMutex, portMAX_DELAY);
     kalmanCoreExternalizeState(&coreData, &taskEstimatorState, &accLatest);
+    #ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+    mixedActive = kalmanMahonyExternalize(&mahony, mixedAtt == 1,
+                                         &coreData, &accLatest, &taskEstimatorState);
+    #endif
     xSemaphoreGive(dataMutex);
 
     STATS_CNT_RATE_EVENT(&updateCounter);
@@ -386,6 +407,10 @@ void estimatorKalmanInit(void)
 
   uint32_t nowMs = T2M(xTaskGetTickCount());
   kalmanCoreInit(&coreData, &coreParams, nowMs);
+  #ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+  kalmanMahonyInit(&mahony, coreData.q);
+  mixedActive = false;
+  #endif
 }
 
 bool estimatorKalmanTest(void)
@@ -407,6 +432,22 @@ void estimatorKalmanGetEstimatedRot(float * rotationMatrix) {
  * Variables and results from the Extended Kalman Filter
  */
 LOG_GROUP_START(kalman)
+  #ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+  /** @brief True when mixed output was successfully externalized */
+  LOG_ADD(LOG_UINT8, mixedActive, &mixedActive)
+  /** @brief Mahony quaternion w, independent of the internal EKF quaternion */
+  LOG_ADD(LOG_FLOAT, qComp0, &mahony.q[0])
+  /** @brief Mahony quaternion x */
+  LOG_ADD(LOG_FLOAT, qComp1, &mahony.q[1])
+  /** @brief Mahony quaternion y */
+  LOG_ADD(LOG_FLOAT, qComp2, &mahony.q[2])
+  /** @brief Mahony quaternion z */
+  LOG_ADD(LOG_FLOAT, qComp3, &mahony.q[3])
+  /** @brief Mahony integral feedback x [rad/s] */
+  LOG_ADD(LOG_FLOAT, compBiasX, &mahony.bias[0])
+  /** @brief Mahony integral feedback y [rad/s] */
+  LOG_ADD(LOG_FLOAT, compBiasY, &mahony.bias[1])
+  #endif
  /**
  * @brief State position in the global frame x
  *
@@ -530,6 +571,14 @@ LOG_GROUP_STOP(outlierf)
  *     estimator
  */
 PARAM_GROUP_START(kalman)
+  #ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
+  /** @brief 1: Mahony tilt / EKF yaw output; 0 (default): standard EKF output */
+  PARAM_ADD(PARAM_UINT8, mixedAtt, &mixedAtt)
+  /** @brief Mahony proportional gain, clamped to [0, 50] (default: 0.7) */
+  PARAM_ADD(PARAM_FLOAT | PARAM_PERSISTENT, compKp, &mahonyParams.kp)
+  /** @brief Mahony integral gain, clamped to [0, 5] (default: 0.03) */
+  PARAM_ADD(PARAM_FLOAT | PARAM_PERSISTENT, compKi, &mahonyParams.ki)
+  #endif
 /**
  * @brief Reset the kalman estimator
  */

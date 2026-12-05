@@ -32,6 +32,43 @@ Because of more state estimation possibilities, we prefer the EKF for certain de
 
 Here we will explain a couple of important elements that are essential to the implementation, however we do encourage people also look into the code `estimator_kalman.c` and `kalman_core.c`. Also read the papers [1] and [2] for implementation details.
 
+### Optional Mahony tilt / EKF yaw output
+
+The Kalman estimator can optionally combine Mahony roll/pitch with EKF yaw for the attitude sent to the controller. The mixed quaternion also rotates the output velocity and acceleration. The EKF's internal state, covariance, measurement updates and position output remain unchanged.
+
+This output mode primarily targets sustained physical interaction and quasi-static contact. Large dynamic accelerations can cause errors in the accelerometer-based tilt estimate.
+
+First, enable **Enable optional Mahony tilt / EKF yaw output** under **Controllers and Estimators** in `make menuconfig`, then build and flash the firmware using the [kbuild instructions](/docs/development/kbuild.md). This sets `CONFIG_ESTIMATOR_KALMAN_MAHONY=y` and requires `CONFIG_ESTIMATOR_KALMAN_ENABLE=y`. For flight, leave `CONFIG_ESTIMATOR_KALMAN_GENERAL_PURPOSE` disabled.
+
+The build option is disabled by default. When included, the feature exposes these standard Crazyflie firmware parameters:
+
+| Parameter | Type | Firmware default | Description |
+| --- | --- | --- | --- |
+| `kalman.mixedAtt` | UINT8 | 0 | Set to 1 to enable mixed output; set to 0 for standard EKF output. |
+| `kalman.compKp` | FLOAT | 0.7 | Mahony proportional gain. |
+| `kalman.compKi` | FLOAT | 0.03 | Mahony integral gain. |
+
+`mixedAtt` is not persistent and starts disabled after reboot. The gains support persistent storage; explicitly setting them in YAML applies the values shown below even if other values were previously stored. If the build option is disabled, these three parameters are absent from the firmware parameter table.
+
+Set `kalman.mixedAtt` before flight and allow the attitude estimate to converge before takeoff. Switching output modes during flight can introduce discontinuities in attitude and velocity output. When the feature is included in the build, Mahony estimation continues alongside the EKF even when `kalman.mixedAtt=0`.
+
+For Crazyswarm2, use the `cpp` (default) or `cflib` hardware backend and merge this example into the existing `all.firmware_params` section of `crazyflies.yaml`. Keep the other settings and robot definitions in your file:
+
+```yaml
+all:
+  firmware_params:
+    stabilizer:
+      estimator: 2
+    kalman:
+      mixedAtt: 1
+      compKp: 0.7
+      compKi: 0.03
+```
+
+`stabilizer.estimator: 2` selects the existing Kalman estimator. Use integer `0` or `1` for `mixedAtt` and numeric values for the gains. Crazyswarm2 forwards these settings through its existing CRTP parameter interface; no additional YAML parser or Crazyswarm2 source changes are needed. The example uses the original Mahony gains.
+
+Set `mixedAtt: 0` to select standard EKF output. The `kalman.mixedActive` log variable reports whether mixed output was applied. Internally, the EKF continues to use its own attitude, so its internal state and the mixed output can differ. This is a design limitation of the output selection.
+
 ### Kalman supervisor
 
 The Kalman filter has a supervisor that resets the state estimation if the values get out of bounds. This can be found here in `kalman_supervisor.c`.
