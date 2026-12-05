@@ -65,7 +65,7 @@ config ESTIMATOR_KALMAN_MAHONY
     default n
     depends on ESTIMATOR_KALMAN_ENABLE
     help
-        Build the FLYINGPEN Mahony companion to the Kalman estimator.
+        Estimate roll and pitch with a Mahony filter alongside the EKF.
         Set kalman.mixedAtt to 1 to use its tilt with EKF yaw for attitude,
         velocity and acceleration output. The runtime default is disabled.
         Internal EKF state, covariance and measurement updates are unchanged.

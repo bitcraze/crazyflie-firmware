@@ -22,7 +22,7 @@ void kalmanMahonyInit(kalmanMahony_t* self, const float initialQuaternion[4]);
 
 // acc: m/s^2, gyro: rad/s, dt: seconds; call at each EKF prediction.
 // Invalid gyro/dt/state leaves the companion unchanged and returns false.
-// Invalid/out-of-gate acceleration retains the original raw-gyro integration.
+// Invalid or out-of-range acceleration selects raw gyro integration.
 bool kalmanMahonyUpdate(kalmanMahony_t* self, const kalmanMahonyParams_t* params,
                         const Axis3f* acc, const Axis3f* gyro, float dt);
 

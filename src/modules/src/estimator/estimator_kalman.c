@@ -260,7 +260,7 @@ static void kalmanTask(void* parameters) {
       #endif
       kalmanCorePredict(&coreData, &coreParams, &accSubSampler.subSample, &gyroSubSampler.subSample, nowMs, quadIsFlying);
       #ifdef CONFIG_ESTIMATOR_KALMAN_MAHONY
-      // Keep the companion running while output is disabled, as in FLYINGPEN.
+      // Track tilt even while the controller uses standard EKF output.
       kalmanMahonyUpdate(&mahony, &mahonyParams, &accSubSampler.subSample, &gyroSubSampler.subSample, mahonyDt);
       #endif
       nextPredictionMs = nowMs + PREDICTION_UPDATE_INTERVAL_MS;

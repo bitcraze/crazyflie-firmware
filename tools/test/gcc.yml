@@ -55,7 +55,6 @@ compiler:
       - 'src/modules/interface/outlierfilter/'
       - 'src/modules/src/'
       - 'src/modules/src/kalman_core/'
-      - 'src/modules/src/estimator/'
       - 'src/modules/src/lighthouse/'
       - 'src/modules/src/outlierfilter/'
       - 'src/platform/interface/'
@@ -103,8 +102,6 @@ compiler:
         - 'vendor/CMSIS/CMSIS/DSP/Source/FastMathFunctions/arm_cos_f32.c'
         - 'vendor/CMSIS/CMSIS/DSP/Source/FastMathFunctions/arm_sin_f32.c'
         - 'vendor/CMSIS/CMSIS/DSP/Source/MatrixFunctions/arm_mat_mult_f32.c'
-        - 'vendor/CMSIS/CMSIS/DSP/Source/MatrixFunctions/arm_mat_scale_f32.c'
-        - 'vendor/CMSIS/CMSIS/DSP/Source/MatrixFunctions/arm_mat_trans_f32.c'
         - 'vendor/CMSIS/CMSIS/DSP/Source/StatisticsFunctions/arm_power_f32.c'
       extra_options:
         - '-Wno-overflow'

@@ -65,7 +65,7 @@ all:
       compKi: 0.03
 ```
 
-`stabilizer.estimator: 2` selects the existing Kalman estimator. Use integer `0` or `1` for `mixedAtt` and numeric values for the gains. Crazyswarm2 forwards these settings through its existing CRTP parameter interface; no additional YAML parser or Crazyswarm2 source changes are needed. The example uses the original Mahony gains.
+`stabilizer.estimator: 2` selects the Kalman estimator. The example sets the gains to their firmware defaults.
 
 Set `mixedAtt: 0` to select standard EKF output. The `kalman.mixedActive` log variable reports whether mixed output was applied. Internally, the EKF continues to use its own attitude, so its internal state and the mixed output can differ. This is a design limitation of the output selection.
 

@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Mahony mixed output extracted from SEOSUK/FLYINGPEN-FIRMWARE
- * FLYINGPEN 738a2047fdfeee7f33b2bb69c01dc61adbeb7d14, kalman_core.c.
- * Preserve the validated arithmetic, gates and output rotation. This module
- * never feeds attitude corrections back into the EKF.
+ * Derived from kalman_core.c in SEOSUK/FLYINGPEN-FIRMWARE.
+ * Combines Mahony tilt with EKF yaw for the controller output.
  */
 #include <math.h>
 #include <string.h>
@@ -25,7 +23,7 @@ static void quatEnsurePositiveWLocal(float q[4])
 
 static void quatNormalize(float q[4])
 {
-  // Keep FLYINGPEN's epsilon in the denominator, including its norm offset.
+  // Adding epsilon to the norm keeps the divisor positive.
   float n = arm_sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3]) + COMP_EPS;
   q[0] /= n; q[1] /= n; q[2] /= n; q[3] /= n;
 }
@@ -133,7 +131,7 @@ static bool complementaryUpdate(kalmanMahony_t* self, const kalmanMahonyParams_t
 
   const float an2 = ax*ax + ay*ay + az*az;
 
-  // Preserve raw-gyro integration outside the gate: do not apply stored bias.
+  // Outside the acceleration gate, integrate the raw gyro sample.
   if (!isfinite(an2) || an2 < COMP_EPS) {
     return quatIntegrateGyro(self->q, gyro, dt);
   }
