@@ -30,8 +30,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/** Current version of the CRTP subsystem protocols. */
-#define CRTP_PROTOCOL_VERSION 14
+/** Current major version of the CRTP subsystem protocols. */
+#define CRTP_PROTOCOL_VERSION_MAJOR 13
+/** Current minor version of the CRTP subsystem protocols. */
+#define CRTP_PROTOCOL_VERSION_MINOR 1
 
 #define CRTP_MAX_DATA_SIZE 30
 

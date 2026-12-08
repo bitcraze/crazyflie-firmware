@@ -194,7 +194,10 @@ static void versionCommandProcess(CRTPPacket *p)
 {
   switch (p->data[0]) {
     case getProtocolVersion:
-      *(int*)&p->data[1] = CRTP_PROTOCOL_VERSION;
+      p->data[1] = CRTP_PROTOCOL_VERSION_MAJOR;
+      p->data[2] = CRTP_PROTOCOL_VERSION_MINOR;
+      p->data[3] = 0;
+      p->data[4] = 0;
       p->size = 5;
       crtpSendPacketBlock(p);
       break;
