@@ -50,7 +50,8 @@ and so is `bitcraze.network`.
 | `mode` | GET SET | `u8` | 0, station | Link mode: 0 station, 1 access point |
 | `ssid` | GET SET | `bytes` 0 to 32 | - | Station: network to join. AP: name of the device's network. |
 | `password` | SET | `string` 0 or 8 to 63 | - | Station: passphrase of the network to join. AP: WPA2 passphrase of the device's network. Write-only. Empty for an open network. |
-| `ap_channel` | GET SET | `u8` | 6 | AP: channel, 1 to 13, within what the device's country allows |
+| `ap_channel` | GET SET | `u8` | 6 | AP: channel, 1 to 13, one of the channels of `country` |
+| `country` | GET SET | `string` 2 | `WW` | Country the device is used in: the channels it may use, see [Countries](#countries) |
 | `connect` | CMD | none → OK | - | Apply the settings and bring the link and the network up |
 | `disconnect` | CMD | none → OK | - | Take the link and the network down, radio idle |
 | `state` | GET NOTIFY | `u8` | - | Link state, see [State](#state) |
@@ -65,9 +66,11 @@ and so is `bitcraze.network`.
 | `scan_count` | GET | `u8` | - | Number of APs found by the last scan. 0 unless the scan is done. |
 | `scan_result` | CMD | `u8` index → `bytes` | - | One AP of the last scan, see [Scan result](#scan-result) |
 
-The settings (`mode`, `ssid`, `password`, `ap_channel`) are staged: a `SET`
-stores them, and `connect` applies them. A `GET` returns the stored value. The
-password is never returned: `GET` on it answers `operation_not_supported`.
+The settings (`mode`, `ssid`, `password`, `ap_channel`, `country`) are
+staged: a `SET` stores them, and `connect` applies them. `scan` also applies
+`country` while the link is idle, see [Scan](#scan). A `GET` returns the
+stored value. The password is never returned: `GET` on it answers
+`operation_not_supported`.
 
 One `ssid` and `password` serve both modes, and `mode` decides how they are
 used. `password` is a passphrase: a raw 64-hex-digit PSK is not supported.
@@ -94,7 +97,7 @@ It is safe to repeat, so a stored script may end with it.
 `connect` answers `command_rejected`, and changes nothing, when:
 
 - `ssid` is empty, in either mode,
-- `ap_channel` is not allowed in the device's country,
+- in AP mode, `ap_channel` is not one of the channels of `country`,
 - the settings of `bitcraze.network` are not valid together, or not with the
   mode, see [Combining with bitcraze.wifi](network.md#combining-with-bitcrazewifi).
 
@@ -162,6 +165,11 @@ second.
 2. Wait for `scan_state` to leave 1 (scanning), from a `NOTIFY` or by polling.
 3. `GET scan_count`, then `CMD scan_result` with each index from 0.
 
+A scan covers the channels of `country`. While the link is idle, `scan`
+first applies the stored `country`, so that a client can set the country and
+scan without a `connect`. While a station link is up, the scan keeps the
+country that `connect` applied.
+
 `scan` answers `busy` while a scan runs, or while the radio cannot scan now,
 for example during a join. The list of the last scan is kept until the next
 scan starts, so it does not change while a client reads it. Hidden networks
@@ -195,6 +203,73 @@ bssid         6 bytes
 At most 42 bytes. A client must accept, and ignore, bytes after `bssid`: a
 later minor version may add fields.
 
+## Countries
+
+`country` is the country the device is used in. It decides the channels the
+device uses: the ones it scans, the ones it joins an AP on, and the ones its
+AP may use. It is one of the codes below: two uppercase letters, ISO 3166-1
+alpha-2 except `EU` and `WW`. Any other value, lowercase included, answers
+`invalid_value`. A device that implements `bitcraze.wifi` 0.1 accepts every
+code of the list.
+
+`WW`, the default, stands for the whole world: the channels allowed
+everywhere. `EU` stands for any member state of the European Union, which
+also has a code of its own.
+
+The device keeps the country that `connect` applied, whatever the APs
+announce: it does not take the country of the AP it joins (802.11d).
+
+Channel 14, in `JP`, is used by a station only: `ap_channel` stays within 1
+to 13.
+
+| Code | Country | Channels |
+|---|---|---|
+| `AT` | Austria | 1 to 13 |
+| `AU` | Australia | 1 to 13 |
+| `BE` | Belgium | 1 to 13 |
+| `BG` | Bulgaria | 1 to 13 |
+| `BR` | Brazil | 1 to 13 |
+| `CA` | Canada | 1 to 11 |
+| `CH` | Switzerland | 1 to 13 |
+| `CN` | China | 1 to 13 |
+| `CY` | Cyprus | 1 to 13 |
+| `CZ` | Czechia | 1 to 13 |
+| `DE` | Germany | 1 to 13 |
+| `DK` | Denmark | 1 to 13 |
+| `EE` | Estonia | 1 to 13 |
+| `ES` | Spain | 1 to 13 |
+| `EU` | European Union | 1 to 13 |
+| `FI` | Finland | 1 to 13 |
+| `FR` | France | 1 to 13 |
+| `GB` | United Kingdom | 1 to 13 |
+| `GR` | Greece | 1 to 13 |
+| `HR` | Croatia | 1 to 13 |
+| `HU` | Hungary | 1 to 13 |
+| `IE` | Ireland | 1 to 13 |
+| `IN` | India | 1 to 13 |
+| `IT` | Italy | 1 to 13 |
+| `JP` | Japan | 1 to 14 |
+| `KR` | South Korea | 1 to 13 |
+| `LT` | Lithuania | 1 to 13 |
+| `LU` | Luxembourg | 1 to 13 |
+| `LV` | Latvia | 1 to 13 |
+| `MT` | Malta | 1 to 13 |
+| `NL` | Netherlands | 1 to 13 |
+| `NZ` | New Zealand | 1 to 13 |
+| `PL` | Poland | 1 to 13 |
+| `PT` | Portugal | 1 to 13 |
+| `RO` | Romania | 1 to 13 |
+| `SE` | Sweden | 1 to 13 |
+| `SI` | Slovenia | 1 to 13 |
+| `SK` | Slovakia | 1 to 13 |
+| `TH` | Thailand | 1 to 13 |
+| `TW` | Taiwan | 1 to 11 |
+| `US` | United States | 1 to 11 |
+| `WW` | World | 1 to 11 |
+
+A later minor version may add codes. A client that reads a code it does not
+know shows it as it is.
+
 ## Message size
 
 An endpoint that implements `bitcraze.wifi` 0.1 at a namespace of n bytes
@@ -213,7 +288,7 @@ least 46 bytes, or 17 + n bytes when n is above 29, see
 
 | Error | Cause |
 |---|---|
-| `invalid_value` | `SET` of a value outside its range: an SSID longer than 32 bytes, a password of 1 to 7 or more than 63 bytes, a channel outside 1 to 13, an unknown `mode`. `scan_result` with an index not below `scan_count`. |
+| `invalid_value` | `SET` of a value outside its range: an SSID longer than 32 bytes, a password of 1 to 7 or more than 63 bytes, a channel outside 1 to 13, an unknown `mode`, a `country` not in [Countries](#countries). `scan_result` with an index not below `scan_count`. |
 | `command_rejected` | `connect` with settings that cannot be applied, see [connect](#connect). `scan` while the device runs an AP. `scan_result` without a done scan. |
 | `busy` | `connect` before the radio is ready after boot. `scan` while a scan runs or the radio cannot scan now. |
 | `operation_not_supported` | `GET password`. `SET` on a status path. |
@@ -226,6 +301,7 @@ namespace the endpoint mounts that contract at.
 
 ```text
 bitcraze.wifi     SET  mode       u8 0
+bitcraze.wifi     SET  country    string "SE"
 bitcraze.wifi     SET  ssid       bytes "lab"
 bitcraze.wifi     SET  password   string "secret-pw"   (stored as a secret step)
 bitcraze.network  SET  ipv4.mode  u8 1                 (auto)
@@ -236,6 +312,7 @@ bitcraze.wifi     CMD  connect
 
 ```text
 bitcraze.wifi     SET  mode                    u8 1
+bitcraze.wifi     SET  country                 string "SE"
 bitcraze.wifi     SET  ssid                    bytes "device-1a2b3c"
 bitcraze.wifi     SET  password                string "secret-pw"
 bitcraze.network  SET  ipv4.mode               u8 3                (server)
@@ -247,4 +324,6 @@ bitcraze.wifi     CMD  connect
 The device then answers DHCP requests from the stations that join it. A
 client that sets up an AP for a user should propose these values: the
 `hostname` of `bitcraze.network` as `ssid`, 192.168.4.1/24, and a DHCP
-server.
+server. A client that sets up a link, in either mode, should ask the user
+for the country rather than keep `WW`, which leaves out channels 12 and 13
+in most countries.
