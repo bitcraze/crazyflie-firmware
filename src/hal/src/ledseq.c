@@ -167,7 +167,7 @@ ledseqContext_t seq_testPassed = {
 
 ledseqContext_t seq_testFailed = {
   .sequence = seq_testPassed_def,
-  .led = SYS_LED,
+  .led = ERR_LED2,
 };
 
 ledseqStep_t seq_user_notification_def[] = {
