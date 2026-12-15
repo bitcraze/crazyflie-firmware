@@ -129,6 +129,8 @@ void controllerMellinger(controllerMellinger_t* self, control_t *control, const 
   struct vec eR, ew, M;
   float dt;
   float desired_yaw = 0; //rad
+  // Full-state pitch rates are right-handed, flip them into the legacy Crazyflie coordinate system
+  float desired_rate_pitch = -radians(setpoint->attitudeRate.pitch); //rad/s
 
   control->controlMode = controlModeLegacy;
 
@@ -227,6 +229,10 @@ void controllerMellinger(controllerMellinger_t* self, control_t *control, const 
     y_axis_desired       = mcolumn(R, 1);
     self->z_axis_desired = mcolumn(R, 2);
 
+    // Following the PID controller convention, rate mode pitch rates are already in the legacy
+    // Crazyflie coordinate system
+    desired_rate_pitch = radians(setpoint->attitudeRate.pitch);
+
     // Clear attitude integrals from previous modes to avoid constant offset when switching modes
     self->i_error_m_x = 0;
     self->i_error_m_y = 0;
@@ -283,16 +289,16 @@ void controllerMellinger(controllerMellinger_t* self, control_t *control, const 
   float stateAttitudeRateYaw = radians(sensors->gyro.z);
 
   ew.x = radians(setpoint->attitudeRate.roll) - stateAttitudeRateRoll;
-  ew.y = -radians(setpoint->attitudeRate.pitch) - stateAttitudeRatePitch;
+  ew.y = desired_rate_pitch - stateAttitudeRatePitch;
   ew.z = radians(setpoint->attitudeRate.yaw) - stateAttitudeRateYaw;
   if (self->prev_omega_roll == self->prev_omega_roll) { /*d part initialized*/
     err_d_roll = ((radians(setpoint->attitudeRate.roll) - self->prev_setpoint_omega_roll) - (stateAttitudeRateRoll - self->prev_omega_roll)) / dt;
-    err_d_pitch = (-(radians(setpoint->attitudeRate.pitch) - self->prev_setpoint_omega_pitch) - (stateAttitudeRatePitch - self->prev_omega_pitch)) / dt;
+    err_d_pitch = ((desired_rate_pitch - self->prev_setpoint_omega_pitch) - (stateAttitudeRatePitch - self->prev_omega_pitch)) / dt;
   }
   self->prev_omega_roll = stateAttitudeRateRoll;
   self->prev_omega_pitch = stateAttitudeRatePitch;
   self->prev_setpoint_omega_roll = radians(setpoint->attitudeRate.roll);
-  self->prev_setpoint_omega_pitch = radians(setpoint->attitudeRate.pitch);
+  self->prev_setpoint_omega_pitch = desired_rate_pitch;
 
   // --- Compute attitude integral error ---
   self->i_error_m_x += (-eR.x) * dt;

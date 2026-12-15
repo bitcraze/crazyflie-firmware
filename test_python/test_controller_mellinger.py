@@ -85,3 +85,9 @@ def test_controller_mellinger_rate_mode():
     setpoint.attitudeRate.roll = 10
     cffirmware.controllerMellinger(ctrl, control, setpoint,sensors,state,step)
     assert control.roll > 0
+
+    # Positive pitch rate setpoint yields positive pitch torque
+    setpoint.attitudeRate.roll = 0
+    setpoint.attitudeRate.pitch = 10
+    cffirmware.controllerMellinger(ctrl, control, setpoint,sensors,state,step)
+    assert control.pitch > 0
