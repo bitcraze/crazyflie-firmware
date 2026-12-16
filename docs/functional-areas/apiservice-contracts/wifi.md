@@ -68,9 +68,8 @@ and so is `bitcraze.network`.
 
 The settings (`mode`, `ssid`, `password`, `ap_channel`, `country`) are
 staged: a `SET` stores them, and `connect` applies them. `scan` also applies
-`country` while the link is idle, see [Scan](#scan). A `GET` returns the
-stored value. The password is never returned: `GET` on it answers
-`operation_not_supported`.
+`country`, see [Scan](#scan). A `GET` returns the stored value. The password
+is never returned: `GET` on it answers `operation_not_supported`.
 
 One `ssid` and `password` serve both modes, and `mode` decides how they are
 used. `password` is a passphrase: a raw 64-hex-digit PSK is not supported.
@@ -161,29 +160,22 @@ second.
 `scan` starts a scan for APs. It answers `OK` once the scan has started, and
 `scan_state` reports its progress:
 
-1. `CMD scan`. While it answers `busy`, send it again after a short delay.
-2. Wait for `scan_state` to leave 1 (scanning), from a `NOTIFY` or by polling.
-3. `GET scan_count`, then `CMD scan_result` with each index from 0.
+1. If `state` is not 0 (idle), `CMD disconnect`.
+2. `CMD scan`. While it answers `busy`, send it again after a short delay.
+3. Wait for `scan_state` to leave 1 (scanning), from a `NOTIFY` or by polling.
+4. `GET scan_count`, then `CMD scan_result` with each index from 0.
 
-A scan covers the channels of `country`. While the link is idle, `scan`
-first applies the stored `country`, so that a client can set the country and
-scan without a `connect`. While a station link is up, the scan keeps the
-country that `connect` applied.
+A scan works only while the link is idle, `state` 0: after boot or after
+`disconnect`. In every other state, in either mode, `scan` answers
+`command_rejected`: from a `connect` until `disconnect`, failed included.
+A scan covers the channels of `country`. `scan` first applies the stored
+`country`, so that a client can set the country and scan without a
+`connect`.
 
-`scan` answers `busy` while a scan runs, or while the radio cannot scan now,
-for example during a join. The list of the last scan is kept until the next
-scan starts, so it does not change while a client reads it. Hidden networks
-are listed with an empty SSID. A device may limit the number of APs it lists.
-
-A scan works while the link is idle, and in station mode whether it is
-connected or not. A scan while connected takes the radio off the network's
-channel for a while.
-
-A scan does not work while the device runs an AP: from a `connect` in AP
-mode until `disconnect`, `scan` answers `command_rejected`. It would take the
-radio off the AP's channel, away from the stations joined to it. A client
-that needs a scan, for example to choose `ap_channel`, runs `disconnect`,
-scans, then runs `connect` again.
+`scan` answers `busy` while a scan runs, or while the radio cannot scan now.
+The list of the last scan is kept until the next scan starts, so it does not
+change while a client reads it. Hidden networks are listed with an empty
+SSID. A device may limit the number of APs it lists.
 
 `scan_result` answers `command_rejected` when no scan is done, and
 `invalid_value` when the index is not below `scan_count`.
@@ -289,7 +281,7 @@ least 46 bytes, or 17 + n bytes when n is above 29, see
 | Error | Cause |
 |---|---|
 | `invalid_value` | `SET` of a value outside its range: an SSID longer than 32 bytes, a password of 1 to 7 or more than 63 bytes, a channel outside 1 to 13, an unknown `mode`, a `country` not in [Countries](#countries). `scan_result` with an index not below `scan_count`. |
-| `command_rejected` | `connect` with settings that cannot be applied, see [connect](#connect). `scan` while the device runs an AP. `scan_result` without a done scan. |
+| `command_rejected` | `connect` with settings that cannot be applied, see [connect](#connect). `scan` while `state` is not 0 (idle), in either mode. `scan_result` without a done scan. |
 | `busy` | `connect` before the radio is ready after boot. `scan` while a scan runs or the radio cannot scan now. |
 | `operation_not_supported` | `GET password`. `SET` on a status path. |
 | `access_denied` | Any `SET` or `CMD`, `scan` and `scan_result` included, over a link other than USB. Sent by the Crazyflie. |
