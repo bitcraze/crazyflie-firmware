@@ -456,7 +456,7 @@ static bool aitdecktestTest()
 static const DeckDriver aitest_deck = {
     .name = "bcAIDeckTest",
 
-    .usedPeriph = DECK_USING_UART1,
+    .usedPeriph = DECK_USING_UART1 | DECK_USING_UART2,
     .usedGpio = DECK_USING_IO_4,
 
     .init = aitdecktestInit,
