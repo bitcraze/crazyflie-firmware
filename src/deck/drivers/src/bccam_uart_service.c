@@ -796,7 +796,33 @@ static void start_firmware_establishment(void) {
 }
 #endif
 
+const char *bccam_uart_service_bootloader_blocked_by(void) {
+#ifdef CONFIG_DEBUG_PRINT_ON_UART1
+  return "debug prints";
+#else
+  const DeckInfo *user =
+    deckFindPeriphUser(deck_controller.deck_info, DECK_USING_UART1);
+  if (user != NULL) {
+    return (user->driver->name != NULL) ? user->driver->name : "another deck";
+  }
+  if (bccam_bootloader_uart_client_uart_in_use()) {
+    return "an app or another driver";
+  }
+  return NULL;
+#endif
+}
+
 static bool handle_enter_bootloader_request(void) {
+  // Checked before anything is touched: the firmware link stays up and the deck
+  // is not reset. UART1 must not be used at all, its baudrate would change under
+  // the current user and the QCC would drive its RX line.
+  const char *blocked_by = bccam_uart_service_bootloader_blocked_by();
+  if (blocked_by != NULL) {
+    DEBUG_PRINT("ERROR: bcCam can not enter bootloader, UART1 is used by %s\n",
+                blocked_by);
+    return false;
+  }
+
   if (service_state == BCCAM_UART_SERVICE_STATE_ISP_COMPLETE) {
     reset_flash_session();
     service_state = BCCAM_UART_SERVICE_STATE_ISP_ENTERING;

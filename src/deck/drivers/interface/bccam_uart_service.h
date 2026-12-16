@@ -48,6 +48,17 @@ void bccam_uart_service_init(DeckInfo *deck_info);
 /** The runtime instance of the firmware UART client, for the API Service. */
 bccam_uart_runtime_t *bccam_uart_service_runtime(void);
 
+/**
+ * What prevents the deck from entering its bootloader. The QCC ROM bootloader
+ * is only reachable on UART1, so it can not be used if something else in the
+ * Crazyflie uses UART1 or its pins. Can change at runtime, if an app starts to
+ * use UART1.
+ *
+ * @return The name of the user of UART1, or NULL if the bootloader can be used.
+ */
+const char *bccam_uart_service_bootloader_blocked_by(void);
+
+/** Ignored, with a console message, if the bootloader is blocked. */
 void bccam_uart_service_request_bootloader(void);
 
 void bccam_uart_service_request_firmware(void);

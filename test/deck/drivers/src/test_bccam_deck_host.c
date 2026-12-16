@@ -75,6 +75,8 @@ bool bccam_uart_service_state_has_active_bootloader(
   return state == BCCAM_UART_SERVICE_STATE_ISP_READY ||
          state == BCCAM_UART_SERVICE_STATE_ISP_BUSY;
 }
+static const char *blocked_by;
+const char *bccam_uart_service_bootloader_blocked_by(void) { return blocked_by; }
 void bccam_uart_service_request_bootloader(void) {}
 void bccam_uart_service_request_firmware(void) {}
 bool bccam_uart_service_write_flash(uint32_t address, uint8_t length,
@@ -95,6 +97,7 @@ void setUp(void) {
   apiservice_init_runtime = NULL;
   endpoint_init_count = 0;
   delay_count = 0;
+  blocked_by = NULL;
   service_state = BCCAM_UART_SERVICE_STATE_UNINITIALIZED;
   bccam_deck_test_reset();
 }
@@ -138,6 +141,18 @@ void testInitPowersDeckAndSelectsConnectorUart2(void) {
   TEST_ASSERT_EQUAL_UINT8(1, endpoint_init_count);
   TEST_ASSERT_TRUE(driver_bccam_deck->test());
   TEST_ASSERT_BITS_HIGH(DECK_MEMORY_MASK_STARTED,
+                        driver_bccam_deck->memoryDef->properties());
+}
+
+void testUart1IsNotClaimedToAllowDecksUsingIt(void) {
+  TEST_ASSERT_EQUAL_HEX32(DECK_USING_UART2, driver_bccam_deck->usedPeriph);
+}
+
+void testDeckPropertiesReportUpgradeBlocked(void) {
+  TEST_ASSERT_BITS_LOW(DECK_MEMORY_MASK_UPGRADE_BLOCKED,
+                       driver_bccam_deck->memoryDef->properties());
+  blocked_by = "bcLighthouse4";
+  TEST_ASSERT_BITS_HIGH(DECK_MEMORY_MASK_UPGRADE_BLOCKED,
                         driver_bccam_deck->memoryDef->properties());
 }
 

@@ -21,6 +21,13 @@ void bccam_bootloader_uart_client_init(
   bccam_bootloader_uart_client_t *client,
   bccam_deck_controller_t *deck_controller);
 
+/**
+ * Whether UART1 has been initialized by something else than this client, for
+ * example by an app. Catches the users of UART1 that are not declared by a deck
+ * driver.
+ */
+bool bccam_bootloader_uart_client_uart_in_use(void);
+
 bool bccam_bootloader_uart_client_enter(
   bccam_bootloader_uart_client_t *client);
 
@@ -64,6 +71,7 @@ typedef struct {
   uint8_t bytes[1024];
 } bccam_bootloader_uart_client_test_trace_entry_t;
 
+void bccam_bootloader_uart_client_test_set_uart_in_use(bool in_use);
 void bccam_bootloader_uart_client_test_trace_reset(void);
 uint8_t bccam_bootloader_uart_client_test_trace_count(void);
 const bccam_bootloader_uart_client_test_trace_entry_t *
