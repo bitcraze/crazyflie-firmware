@@ -109,7 +109,7 @@ static uint8_t populateBitfield1(const DeckMemDef_t* memDef) {
         result |= MASK_SUPPORTS_WRITE;
     }
 
-    if (memDef->supportsUpgrade) {
+    if (memDef->supportsUpgrade && !(properties & DECK_MEMORY_MASK_UPGRADE_BLOCKED)) {
         result |= MASK_SUPPORTS_UPGRADE;
     }
 
