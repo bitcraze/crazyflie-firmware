@@ -137,8 +137,22 @@ stays at `failed` while the join keeps failing, and goes to `connected` when
 a join succeeds. A further failure while retrying only updates
 `fail_reason`. A client that gives up runs `disconnect`.
 
+A device reports a lost network within 5 s of the last sign of the AP, also
+when the AP disappears without telling the device: then `state` goes to 3
+(failed) with `fail_reason` 5 (lost), and `ipv4.state` of
+[`bitcraze.network`](network.md) to 0. On a weak or disturbed link this may
+happen although the AP is still there. `state` then goes back to 2
+(connected) shortly after, with or without a new join, and `ipv4.state` comes
+up again as after a join: a client waits for it, and reads the address again,
+as it may have changed.
+
 `fail_reason` is set before `state` goes to 3, and set back to 0 by
-`connect` and when the device joins again.
+`connect` and when `state` goes back to 2. 5 (lost) covers every loss after
+the join, whether the AP ended it or went silent. The device then tries to
+join again, and a join that fails replaces 5 with its own reason, such as 1
+(not_found), while `state` stays at 3. A client that has to know about the
+loss itself, and not only why the device is not back yet, remembers that
+`state` was 2 or that it saw the 5.
 
 `channel` and `bssid` change only when `state` does, so a client reads them
 after a `state` change. `rssi` changes all the time and is not sent with
@@ -149,11 +163,12 @@ second.
 
 | Value | Name | Meaning |
 |---|---|---|
-| 0 | none | No failure since `connect` |
+| 0 | none | No failure since `connect`, or since the device last joined |
 | 1 | not_found | Station: no AP with `ssid` was found |
-| 2 | auth | Station: authentication failed, usually a wrong password |
+| 2 | auth | Station: authentication failed during a join, usually a wrong password |
 | 3 | ap_start | AP: the AP could not start |
 | 4 | other | Any other failure |
+| 5 | lost | Station: the network was lost after it was joined, whatever the cause |
 
 ## Scan
 
