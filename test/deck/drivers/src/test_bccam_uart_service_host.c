@@ -613,17 +613,25 @@ void testBootloaderEntrySuspendsFirmwareSession(void) {
                         status.service_state);
 }
 
+/**
+ * Verify the startup timeout runs from the first poll of the link, not from
+ * before the reset of the deck: the reset can take longer than the timeout when
+ * another deck keeps the I2C bus busy.
+ */
 void testStartupDeadlineEdgesAndPhaseDiagnostics(void) {
+  const uint32_t first_poll = 5000;
   bccam_uart_service_test_startup_recovery_report_t report = {0};
   bccam_uart_service_test_start_firmware_establishment();
   TEST_ASSERT_EQUAL_STRING(
     "startup stopped while waiting for Camera Link establishment or catalog enumeration.",
     bccam_uart_service_test_startup_phase_message());
-  TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(2999,
-                                                                    &report));
+  TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(
+    first_poll, &report));
+  TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(
+    first_poll + 2999, &report));
   TEST_ASSERT_EQUAL_UINT32(0, report.reset_count);
-  TEST_ASSERT_TRUE(bccam_uart_service_test_update_startup_watchdog(3000,
-                                                                   &report));
+  TEST_ASSERT_TRUE(bccam_uart_service_test_update_startup_watchdog(
+    first_poll + 3000, &report));
   TEST_ASSERT_EQUAL_UINT32(1, report.reset_count);
   TEST_ASSERT_EQUAL_UINT32(3000, report.timeout_ms);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_FW_RESETTING,

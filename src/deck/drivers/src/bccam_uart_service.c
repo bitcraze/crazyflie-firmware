@@ -783,8 +783,10 @@ static void start_firmware_establishment_at(TickType_t now) {
 #endif
   reset_apiservice_probe_logging();
   service_state = BCCAM_UART_SERVICE_STATE_FW_ESTABLISHING;
-  firmware_startup_deadline_tick =
-    (uint32_t)now + M2T(BCCAM_FW_STARTUP_TIMEOUT_MS);
+  // Armed by the next poll of the link. Not from now, which is from before the
+  // reset. The reset takes 2 s, and seconds more when another deck keeps the I2C
+  // bus busy: the Lighthouse driver reads its whole bitstream at startup.
+  firmware_startup_deadline_tick = 0;
   update_service_status_cache();
 }
 
@@ -1475,6 +1477,10 @@ static void service_poll_once_at(uint32_t now_ticks) {
   if (service_state == BCCAM_UART_SERVICE_STATE_FW_RESETTING) {
     start_firmware_establishment_at((TickType_t)now_ticks);
     if (service_state == BCCAM_UART_SERVICE_STATE_FW_ESTABLISHING) {
+#if !defined(UNIT_TEST) && !defined(UNIT_TEST_MODE)
+      // Resetting the deck took seconds
+      now_ticks = (uint32_t)xTaskGetTickCount();
+#endif
       poll_firmware_link_at(now_ticks);
     }
   } else if (service_state == BCCAM_UART_SERVICE_STATE_ISP_ENTERING) {
