@@ -57,8 +57,10 @@ and so is `bitcraze.network`.
 | `state` | GET NOTIFY | `u8` | - | Link state, see [State](#state) |
 | `fail_reason` | GET NOTIFY | `u8` | - | Why the link last failed, see [Fail reasons](#fail-reasons) |
 | `rssi` | GET | `i8` | - | Station: signal of the AP, in dBm. 0 when not connected. |
-| `channel` | GET | `u8` | - | Channel in use. 0 when idle. |
-| `bssid` | GET | `bytes` 6 | - | Station: BSSID of the AP joined. AP: own BSSID. Zeros when idle. |
+| `channel` | GET | `u8` | - | Channel in use. 0 when not connected. For a 40 MHz channel, its primary 20 MHz channel. |
+| `channel_width` | GET | `u8` | - | Width of the channel in use, in MHz: 20 or 40. 0 when not connected, or not known. |
+| `center_freq` | GET | `u16` | - | Centre frequency of the whole channel in use, in MHz. 0 when not connected, or not known. |
+| `bssid` | GET | `bytes` 6 | - | Station: BSSID of the AP joined. AP: own BSSID. Zeros when not connected. |
 | `mac` | GET | `bytes` 6 | - | MAC address of the station interface. Does not change. |
 | `ap_clients` | GET NOTIFY | `u8` | - | AP: number of stations joined. 0 in station mode. |
 | `scan` | CMD | none → OK | - | Start a scan, see [Scan](#scan) |
@@ -154,10 +156,19 @@ join again, and a join that fails replaces 5 with its own reason, such as 1
 loss itself, and not only why the device is not back yet, remembers that
 `state` was 2 or that it saw the 5.
 
-`channel` and `bssid` change only when `state` does, so a client reads them
-after a `state` change. `rssi` changes all the time and is not sent with
-`NOTIFY` either: a client that shows the signal reads it, about once a
-second.
+`bssid` changes only when `state` does, so a client reads it after a `state`
+change. `channel`, `channel_width` and `center_freq` may also change while
+connected, when the AP changes its channel or its width, without a `NOTIFY`:
+a client that depends on them reads them again from time to time. `rssi`
+changes all the time and is not sent with `NOTIFY` either: a client that
+shows the signal reads it, about once a second.
+
+The channel in use covers `center_freq` ± `channel_width` / 2. For example
+channel 6 is centred on 2437 MHz when it is 20 MHz wide, and on 2427 or
+2447 MHz when it is 40 MHz wide. This is the channel that the device uses for
+the link. In a [scan result](#scan-result) it is the channel that the AP
+announces, which may be wider: a device that only supports 20 MHz joins a
+40 MHz AP on 20 MHz.
 
 ## Fail reasons
 
@@ -198,17 +209,21 @@ SSID. A device may limit the number of APs it lists.
 ### Scan result
 
 ```text
-ssid_len:u8   0 to 32, 0 for a hidden network
-ssid          ssid_len bytes, not NUL-terminated, not necessarily UTF-8
-rssi:i8       dBm
-channel:u8
-auth:u8       0 open, 1 WEP, 2 WPA-PSK, 3 WPA2-PSK, 4 WPA/WPA2-PSK,
-              5 WPA-Enterprise, 6 WPA3-SAE, 7 WPA2-PSK/WPA3-SAE, 0xff unknown
-bssid         6 bytes
+ssid_len:u8       0 to 32, 0 for a hidden network
+ssid              ssid_len bytes, not NUL-terminated, not necessarily UTF-8
+rssi:i8           dBm
+channel:u8        primary 20 MHz channel
+auth:u8           0 open, 1 WEP, 2 WPA-PSK, 3 WPA2-PSK, 4 WPA/WPA2-PSK,
+                  5 WPA-Enterprise, 6 WPA3-SAE, 7 WPA2-PSK/WPA3-SAE,
+                  0xff unknown
+bssid             6 bytes
+channel_width:u8  MHz, 20 or 40, 0 unknown
+center_freq:u16   MHz, centre of the whole channel, 0 unknown
 ```
 
-At most 42 bytes. A client must accept, and ignore, bytes after `bssid`: a
-later minor version may add fields.
+At most 45 bytes. A client must accept, and ignore, bytes after
+`center_freq`: a later minor version may add fields. A device made before
+`channel_width` was added stops after `bssid`.
 
 ## Countries
 
@@ -281,13 +296,13 @@ know shows it as it is.
 
 An endpoint that implements `bitcraze.wifi` 0.1 at a namespace of n bytes
 needs a `max_request` of at least 77 + n bytes, and a `max_response` of at
-least 46 bytes, or 17 + n bytes when n is above 29, see
+least 49 bytes, or 17 + n bytes when n is above 32, see
 [Message size](index.md#message-size):
 
 - The longest request is `SET password` with a 63-byte passphrase:
   5 + (n + 9) + 63 = 77 + n bytes.
-- The longest response is the `VALUE` of `scan_result`, with 42 bytes of
-  data: 46 bytes.
+- The longest response is the `VALUE` of `scan_result`, with 45 bytes of
+  data: 49 bytes.
 - The longest `NOTIFY` is the one of `fail_reason`: 4 + (n + 12) + 1 =
   17 + n bytes.
 
