@@ -18,7 +18,7 @@
 static const char *const paths[] = {
   "stream.max_mjpeg_quality",
   "stream.mjpeg_quality",
-  "meta.schema_module_count",
+  "meta.contract_count",
   "no.such.path",
 };
 #define PATH_COUNT (sizeof(paths) / sizeof(paths[0]))

@@ -729,16 +729,16 @@ void setUp(void) {
 
 void tearDown(void) {}
 
-// ---- Schema and sizes ----
+// ---- Contract and sizes ----
 
-void testSchemaModuleGoldenBytes(void) {
-  request(APISERVICE_KIND_GET, "meta.schema_module_count", -1, NULL, 0u);
+void testContractGoldenBytes(void) {
+  request(APISERVICE_KIND_GET, "meta.contract_count", -1, NULL, 0u);
   size_t length;
   const uint8_t *count = valueData(APISERVICE_TYPE_U8, &length);
   TEST_ASSERT_EQUAL_UINT(1u, length);
   TEST_ASSERT_EQUAL_UINT8(1u, count[0]);
   const uint8_t index = 0u;
-  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
   // bitcraze.storage 0.2, not trusted-write.
   const uint8_t expected[] = {
     7u, 's', 't', 'o', 'r', 'a', 'g', 'e',

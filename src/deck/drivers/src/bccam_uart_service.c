@@ -1016,7 +1016,7 @@ static void report_apiservice_refusal(void) {
                   observation.apiservice_contract_count);
       break;
     case BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER:
-      DEBUG_PRINT("bcCam UART: the deck cannot list its API Service contracts (meta.schema_module); update the camera deck firmware.\n");
+      DEBUG_PRINT("bcCam UART: the deck cannot list its API Service contracts (meta.contract); update the camera deck firmware.\n");
       break;
     case BCCAM_UART_APISERVICE_REFUSAL_NONE:
     default:

@@ -17,12 +17,12 @@
 #define APISERVICE_MAX_GRANTS_PENDING 127u
 
 /*
- * The probe reads the deck's contracts: GET meta.schema_module_count with
- * request ID 0, then CMD meta.schema_module <u8 i> with request ID i + 1, one
+ * The probe reads the deck's contracts: GET meta.contract_count with
+ * request ID 0, then CMD meta.contract <u8 i> with request ID i + 1, one
  * request at a time.
  */
-static const char apiservice_count_path[] = "meta.schema_module_count";
-static const char apiservice_entry_path[] = "meta.schema_module";
+static const char apiservice_count_path[] = "meta.contract_count";
+static const char apiservice_entry_path[] = "meta.contract";
 
 /** Bytes of an entry around its strings: ns_len, id_len, major, minor, flags. */
 #define APISERVICE_ENTRY_FIXED_BYTES 5u

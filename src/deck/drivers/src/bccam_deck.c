@@ -207,7 +207,7 @@ static uint8_t bcCamLogApiserviceDone(uint32_t timestamp, void *data) {
   return status.apiservice_probe_done;
 }
 
-static uint8_t bcCamLogSchemaCount(uint32_t timestamp, void *data) {
+static uint8_t bcCamLogContractCount(uint32_t timestamp, void *data) {
   (void)timestamp;
   (void)data;
   bccam_uart_service_status_t status;
@@ -260,8 +260,8 @@ static logByFunction_t lastLinkErrorLogDef = {
 static logByFunction_t apiserviceDoneLogDef = {
   .acquireUInt8 = bcCamLogApiserviceDone,
 };
-static logByFunction_t schemaCountLogDef = {
-  .acquireUInt8 = bcCamLogSchemaCount,
+static logByFunction_t contractCountLogDef = {
+  .acquireUInt8 = bcCamLogContractCount,
 };
 
 static bool bcCamWriteFlash(const uint32_t memAddr, const uint8_t writeLen,
@@ -425,5 +425,5 @@ LOG_ADD_BY_FUNCTION(LOG_UINT8, rxSlots, &rxSlotsLogDef)
 LOG_ADD_BY_FUNCTION(LOG_UINT16, txFlushes, &txFlushesLogDef)
 LOG_ADD_BY_FUNCTION(LOG_INT32, lastErr, &lastLinkErrorLogDef)
 LOG_ADD_BY_FUNCTION(LOG_UINT8, apiserviceDone, &apiserviceDoneLogDef)
-LOG_ADD_BY_FUNCTION(LOG_UINT8, schemaCount, &schemaCountLogDef)
+LOG_ADD_BY_FUNCTION(LOG_UINT8, contractCount, &contractCountLogDef)
 LOG_GROUP_STOP(bcCam)

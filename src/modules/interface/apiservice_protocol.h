@@ -80,7 +80,7 @@
 #define APISERVICE_ERROR_ACCESS_DENIED 10u
 
 /**
- * Flags of a contract in the meta.schema_module entries. Bit 0: a SET or CMD
+ * Flags of a contract in the meta.contract entries. Bit 0: a SET or CMD
  * under the contract's namespace needs a trusted link. The other bits are
  * reserved and ignored.
  */

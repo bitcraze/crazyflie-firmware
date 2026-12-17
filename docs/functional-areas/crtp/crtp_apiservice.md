@@ -49,8 +49,8 @@ kept in the persistent storage and sent to an endpoint each time it comes up.
 
 ## Trusted links and protected contracts
 
-An endpoint lists the service contracts it implements with
-`GET meta.schema_module_count` and `CMD meta.schema_module <u8 index>`. Each
+An endpoint lists the contracts it implements with
+`GET meta.contract_count` and `CMD meta.contract <u8 index>`. Each
 entry has a `flags` byte. A contract with the **trusted-write** flag (bit 0)
 can only be changed over a trusted link: the Crazyflie refuses a request when
 all of these hold:
@@ -256,11 +256,11 @@ next index 0.
 
 Catalog for these examples: 0 = `cf:stm32`, 1 = `deck:bcCam`.
 
-`GET meta.schema_module_count` on `deck:bcCam`, request ID 7. The deck
+`GET meta.contract_count` on `deck:bcCam`, request ID 7. The deck
 implements two contracts:
 
 ```text
-up   ch2  80 01 01 07 18 "meta.schema_module_count"      (29 bytes)
+up   ch2  80 01 01 07 13 "meta.contract_count"           (24 bytes)
 down ch2  80 01 00 81 07 10 01 02
 ```
 

@@ -41,8 +41,8 @@
  * write, without holding up the router's other endpoints or the CRTP bridge.
  *
  * Firmware modules add paths by registering an ApiserviceLocalModule: a
- * namespace, the service contract it implements (listed by
- * `meta.schema_module_count` and `meta.schema_module`) and a table of paths.
+ * namespace, the contract it implements (listed by `meta.contract_count` and
+ * `meta.contract`) and a table of paths.
  * A module can also ask for periodic work in the local task.
  */
 

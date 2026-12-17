@@ -852,8 +852,8 @@ static void expect_next_request(bccam_uart_runtime_t *runtime,
 
 static void expect_entry_request(const bccam_uart_frame_t *request, uint8_t index) {
   const uint8_t expected[] = {
-    0x03, (uint8_t)(index + 1u), 18,
-    'm','e','t','a','.','s','c','h','e','m','a','_','m','o','d','u','l','e',
+    0x03, (uint8_t)(index + 1u), 13,
+    'm','e','t','a','.','c','o','n','t','r','a','c','t',
     0x10, 0x01, index
   };
   TEST_ASSERT_EQUAL_UINT16(sizeof(expected), request->payload_len);
@@ -909,8 +909,8 @@ void testProbeAsksForTheContractCountFirst(void) {
   flush(&runtime, &writer);
   decode(&writer, &request);
   const uint8_t expected[] = {
-    0x01, 0x00, 24,
-    'm','e','t','a','.','s','c','h','e','m','a','_','m','o','d','u','l','e',
+    0x01, 0x00, 19,
+    'm','e','t','a','.','c','o','n','t','r','a','c','t',
     '_','c','o','u','n','t'
   };
   TEST_ASSERT_EQUAL_UINT8(MAILBOX_HANDLE, request.service);
@@ -1028,7 +1028,7 @@ void testProbeAcceptsAsManyContractsAsItHolds(void) {
 
 void testProbeRefusesErrorAnswerToTheCount(void) {
   bccam_uart_runtime_t runtime;
-  /* Firmware without meta.schema_module_count: unknown_path. */
+  /* Firmware without meta.contract_count: unknown_path. */
   const uint8_t answer[] = { 0x82, 0x00, 0x03, 0x00 };
   probing_runtime(&runtime);
   feed_and_step(&runtime, answer, sizeof(answer));
@@ -1046,7 +1046,7 @@ void testProbeRefusesErrorAnswerToAnEntry(void) {
 
 void testProbeRefusesCountOfWrongType(void) {
   bccam_uart_runtime_t runtime;
-  /* The old meta.schema_modules table answer. */
+  /* The count as bytes instead of u8. */
   const uint8_t answer[] = { 0x81, 0x00, 0x21, 0x01, 0x00 };
   probing_runtime(&runtime);
   feed_and_step(&runtime, answer, sizeof(answer));

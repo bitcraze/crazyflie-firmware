@@ -18,7 +18,7 @@ typedef bool (*bccam_uart_runtime_send_t)(void *context,
 
 /**
  * The contracts of the deck's API Service, read by the probe with
- * meta.schema_module_count and meta.schema_module. A deck that declares more,
+ * meta.contract_count and meta.contract. A deck that declares more,
  * or a longer namespace, is refused as incompatible: the router needs the
  * flags of every namespace.
  */

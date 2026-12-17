@@ -6,11 +6,11 @@ page_id: apiservice_contracts_index
 > **Status: Draft.** These contracts are in development. They stay at version
 > 0.1, without bumps, until they are frozen as 1.0.
 
-A *contract*, or Schema Module, is a versioned set of paths of the
+A *contract* is a versioned set of paths of the
 `bitcraze.api` service. It says which paths exist, their types, what they mean
 and how they behave. An endpoint lists the contracts it implements in its
-`meta` namespace, each mounted at a namespace: `GET meta.schema_module_count`
-gives their number, and `CMD meta.schema_module <u8 index>` one entry:
+`meta` namespace, each mounted at a namespace: `GET meta.contract_count`
+gives their number, and `CMD meta.contract <u8 index>` one entry:
 
 ```text
 ns_len, ns, id_len, id, major, minor, flags
@@ -33,9 +33,9 @@ device documents how it implements them.
 ## Versions
 
 A contract version is `major.minor`, each a `u8`. A client asks for
-`id@major.minor`, and a module serves that request when:
+`id@major.minor`, and a contract serves that request when:
 
-- it has the same contract ID and the same major, and
+- it has the same ID and the same major, and
 - for a major of 1 or more, its minor is at least the one asked for, or
 - for a major of 0, its minor is exactly the one asked for.
 
@@ -52,7 +52,7 @@ This is the version rule of the `bitcraze.api` protocol specification
 
 A contract does not name a namespace: the endpoint chooses where it mounts
 the contract, and a client takes the namespace from the endpoint's
-`meta.schema_module` entries. The paths of a contract are written relative
+`meta.contract` entries. The paths of a contract are written relative
 to that namespace: on an endpoint that mounts `bitcraze.wifi` at `net0`, the
 contract's `ssid` is the path `net0.ssid`.
 
@@ -82,7 +82,7 @@ refused request never reaches the device.
 
 Each contract says in its header table whether it is trusted-write. The
 endpoint declares it for each contract it implements, with bit 0 of the
-`flags` of its `meta.schema_module` entry, and the Crazyflie applies the rule
+`flags` of its `meta.contract` entry, and the Crazyflie applies the rule
 by namespace. A device without that declaration, such as one whose
 contracts do not fit the Crazyflie's list, is refused as incompatible rather
 than served unprotected. See

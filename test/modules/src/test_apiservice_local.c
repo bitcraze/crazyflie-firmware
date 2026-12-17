@@ -269,17 +269,17 @@ void testModuleRegistrationChecks(void) {
   TEST_ASSERT_EQUAL(EBUSY, apiserviceLocalModuleRegister(&late));
 }
 
-// ---- meta.schema_module_count and meta.schema_module ----
+// ---- meta.contract_count and meta.contract ----
 
-void testSchemaModuleCountCountsTheModules(void) {
-  request(APISERVICE_KIND_GET, "meta.schema_module_count", -1, NULL, 0u);
+void testContractCountCountsTheContracts(void) {
+  request(APISERVICE_KIND_GET, "meta.contract_count", -1, NULL, 0u);
   const uint8_t expected = 2u;
   assertValue(APISERVICE_TYPE_U8, &expected, 1u);
 }
 
-void testSchemaModuleListsTheModulesInRegistrationOrder(void) {
+void testContractListsTheContractsInRegistrationOrder(void) {
   uint8_t index = 0u;
-  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
   const uint8_t test[] = {
     4u, 't', 'e', 's', 't',
     13u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 't', 'e', 's', 't',
@@ -288,7 +288,7 @@ void testSchemaModuleListsTheModulesInRegistrationOrder(void) {
   assertValue(APISERVICE_TYPE_BYTES, test, sizeof(test));
 
   index = 1u;
-  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
   const uint8_t secure[] = {
     6u, 's', 'e', 'c', 'u', 'r', 'e',
     15u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 's', 'e', 'c', 'u', 'r', 'e',
@@ -297,28 +297,25 @@ void testSchemaModuleListsTheModulesInRegistrationOrder(void) {
   assertValue(APISERVICE_TYPE_BYTES, secure, sizeof(secure));
 }
 
-void testSchemaModuleChecksItsIndex(void) {
+void testContractChecksItsIndex(void) {
   const uint8_t index = 2u;
-  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U8, &index, 1u);
+  request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
   assertError(APISERVICE_ERROR_INVALID_VALUE);
   TEST_ASSERT_EQUAL_MEMORY("index out of range", &response[4], response[3]);
-  request(APISERVICE_KIND_CMD, "meta.schema_module", -1, NULL, 0u);
+  request(APISERVICE_KIND_CMD, "meta.contract", -1, NULL, 0u);
   assertError(APISERVICE_ERROR_INVALID_VALUE);
   const uint8_t wide[2] = {0u, 0u};
-  request(APISERVICE_KIND_CMD, "meta.schema_module", APISERVICE_TYPE_U16, wide, 2u);
+  request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U16, wide, 2u);
   assertError(APISERVICE_ERROR_INVALID_VALUE);
 }
 
-void testSchemaModulePathsHaveOnlyTheirOperation(void) {
+void testContractPathsHaveOnlyTheirOperation(void) {
   const uint8_t value = 1u;
-  request(APISERVICE_KIND_SET, "meta.schema_module_count", APISERVICE_TYPE_U8, &value, 1u);
+  request(APISERVICE_KIND_SET, "meta.contract_count", APISERVICE_TYPE_U8, &value, 1u);
   assertError(APISERVICE_ERROR_OPERATION_NOT_SUPPORTED);
-  request(APISERVICE_KIND_CMD, "meta.schema_module_count", -1, NULL, 0u);
+  request(APISERVICE_KIND_CMD, "meta.contract_count", -1, NULL, 0u);
   assertError(APISERVICE_ERROR_UNKNOWN_PATH);
-  request(APISERVICE_KIND_GET, "meta.schema_module", -1, NULL, 0u);
-  assertError(APISERVICE_ERROR_UNKNOWN_PATH);
-  // The old table is gone.
-  request(APISERVICE_KIND_GET, "meta.schema_modules", -1, NULL, 0u);
+  request(APISERVICE_KIND_GET, "meta.contract", -1, NULL, 0u);
   assertError(APISERVICE_ERROR_UNKNOWN_PATH);
 }
 
@@ -344,8 +341,8 @@ void testEndpointGivesTheFlagsOfItsNamespaces(void) {
   TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"test.level", 10u,
                                                &flags));
   TEST_ASSERT_EQUAL_HEX8(0u, flags);
-  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"meta.schema_module",
-                                               18u, &flags));
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"meta.contract",
+                                               13u, &flags));
   TEST_ASSERT_EQUAL_HEX8(0u, flags);
   // "secur" is not the namespace "secure".
   TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"secur.value", 11u,
@@ -592,7 +589,7 @@ void testUntrustedWriteToOtherModulesPasses(void) {
   TEST_ASSERT_EQUAL_HEX8(0x80, buffer[0]);
   TEST_ASSERT_EQUAL_UINT8(4u, level);
   const uint8_t index = 1u;
-  submitThroughRouter(APISERVICE_KIND_CMD, "meta.schema_module", &index, false, &completion,
+  submitThroughRouter(APISERVICE_KIND_CMD, "meta.contract", &index, false, &completion,
                       buffer, sizeof(buffer));
   TEST_ASSERT_EQUAL_HEX8(0x81, buffer[0]);
 }

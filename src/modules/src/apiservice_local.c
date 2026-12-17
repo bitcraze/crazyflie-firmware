@@ -52,8 +52,8 @@
 /** Bytes before the data of a VALUE response, and of an ERROR detail. */
 #define RESPONSE_HEADER 4u
 
-#define META_SCHEMA_MODULE_COUNT "meta.schema_module_count"
-#define META_SCHEMA_MODULE "meta.schema_module"
+#define META_CONTRACT_COUNT "meta.contract_count"
+#define META_CONTRACT "meta.contract"
 
 typedef struct {
   bool used;                        ///< Written in a critical section.
@@ -153,7 +153,7 @@ int apiserviceLocalModuleRegister(ApiserviceLocalModule *module)
       return EEXIST;
     }
   }
-  // Appended, so meta.schema_module lists the modules in registration order.
+  // Appended, so meta.contract lists the contracts in registration order.
   module->next = NULL;
   ApiserviceLocalModule **tail = &moduleHead;
   while (*tail != NULL) {
@@ -172,18 +172,18 @@ static uint8_t moduleCount(void)
   return count;
 }
 
-/** meta.schema_module_count: the number of modules, u8. */
-static uint8_t getSchemaModuleCount(ApiserviceLocalReply *reply)
+/** meta.contract_count: the number of contracts, u8. */
+static uint8_t getContractCount(ApiserviceLocalReply *reply)
 {
   const uint8_t count = moduleCount();
   return apiserviceLocalReplyValue(reply, APISERVICE_TYPE_U8, &count, sizeof(count));
 }
 
 /**
- * meta.schema_module <u8 index>: one module, as bytes
+ * meta.contract <u8 index>: one contract, as bytes
  * [ns_len, ns, id_len, id, major, minor, flags].
  */
-static uint8_t cmdSchemaModule(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
+static uint8_t cmdContract(const ApiserviceLocalValue *argument, ApiserviceLocalReply *reply)
 {
   if (!argument->present || argument->type != APISERVICE_TYPE_U8) {
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
@@ -202,7 +202,7 @@ static uint8_t cmdSchemaModule(const ApiserviceLocalValue *argument, ApiserviceL
   if (nsLength > UINT8_MAX || idLength > UINT8_MAX ||
       1u + nsLength + 1u + idLength + 3u > reply->capacity) {
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INTERNAL_ERROR,
-                                     "schema module too large");
+                                     "contract too large");
   }
   size_t at = 0u;
   reply->data[at++] = (uint8_t)nsLength;
@@ -218,8 +218,8 @@ static uint8_t cmdSchemaModule(const ApiserviceLocalValue *argument, ApiserviceL
 }
 
 static const ApiserviceLocalPath metaPaths[] = {
-  {.name = META_SCHEMA_MODULE_COUNT, .get = getSchemaModuleCount},
-  {.name = META_SCHEMA_MODULE, .command = cmdSchemaModule},
+  {.name = META_CONTRACT_COUNT, .get = getContractCount},
+  {.name = META_CONTRACT, .command = cmdContract},
 };
 
 /** True when path[0..length) is "<ns>.<name>". */

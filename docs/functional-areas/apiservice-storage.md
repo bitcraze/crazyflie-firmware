@@ -10,7 +10,7 @@ Deck (`deck:bcCam`) that sets its exposure is sent every time the deck's link
 comes up, after every boot, without a client connected.
 
 The store is served by the Crazyflie's own [API Service](crtp/crtp_apiservice.md)
-endpoint, `cf:stm32`, under the `bitcraze.storage` service contract, version
+endpoint, `cf:stm32`, under the `bitcraze.storage` contract, version
 0.2, mounted at the namespace `storage`. A client reaches it like any other
 endpoint, through the CRTP port 10 tunnel.
 
@@ -39,9 +39,9 @@ This version has some limits:
 `cf:stm32` is an endpoint served by the STM32 firmware itself. It is always
 ready, and takes requests and returns responses of up to 256 bytes. It serves:
 
-- `GET meta.schema_module_count`: the number of contracts it implements, as
+- `GET meta.contract_count`: the number of contracts it implements, as
   `u8`. With API storage: 1.
-- `CMD meta.schema_module <u8 index>`: one contract, as `bytes`:
+- `CMD meta.contract <u8 index>`: one contract, as `bytes`:
   `ns_len, ns, id_len, id, major, minor, flags`. An index past the count
   answers `invalid_value`. With API storage, index 0:
 

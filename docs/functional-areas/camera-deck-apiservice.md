@@ -80,8 +80,8 @@ from the Crazyflie.
   completed: `on_complete` for a request from
   `syslink2_apiservice_submit`, `on_complete_raw` for a raw request.
 - **Probe**: the requests the runtime sends on the API Service before
-  ready, one at a time: `GET meta.schema_module_count` with request ID 0,
-  then `CMD meta.schema_module <i>` with request ID `i + 1` for each
+  ready, one at a time: `GET meta.contract_count` with request ID 0,
+  then `CMD meta.contract <i>` with request ID `i + 1` for each
   contract. It keeps each contract's namespace and flags, which the router
   needs to refuse untrusted writes to a trusted-write contract (see
   [API Service](crtp/crtp_apiservice.md#trusted-links-and-protected-contracts)).
