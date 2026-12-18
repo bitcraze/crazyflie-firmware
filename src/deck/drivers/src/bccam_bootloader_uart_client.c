@@ -43,6 +43,15 @@ static uint8_t test_rx[TEST_RX_MAX];
 static uint32_t test_rx_head;
 static uint32_t test_rx_tail;
 static TickType_t test_tick;
+static bool test_uart_in_use;
+
+bool bccam_bootloader_uart_client_uart_in_use(void) {
+  return test_uart_in_use;
+}
+
+void bccam_bootloader_uart_client_test_set_uart_in_use(bool in_use) {
+  test_uart_in_use = in_use;
+}
 
 static void test_trace_append(bccam_bootloader_uart_client_test_event_t event) {
   if (test_trace_count >= TEST_TRACE_MAX) {
@@ -156,12 +165,19 @@ static TickType_t bootloader_now_ticks(void) {
   return xTaskGetTickCount();
 }
 
+static bool uart_initialized_by_client;
+
 static void bootloader_uart_init(uint32_t baudrate) {
   if (uart1Test()) {
     uart1SetBaudrate(baudrate);
   } else {
     uart1Init(baudrate);
+    uart_initialized_by_client = true;
   }
+}
+
+bool bccam_bootloader_uart_client_uart_in_use(void) {
+  return uart1Test() && !uart_initialized_by_client;
 }
 
 static void bootloader_uart_send(uint32_t size, const uint8_t *data) {

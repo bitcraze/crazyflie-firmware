@@ -38,6 +38,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 
 #define KVE_STORAGE_IS_VALID(a) (a != SIZE_MAX)
@@ -47,6 +48,16 @@
 #define KVE_END_TAG_LENDTH 2
 
 #define KVE_END_TAG (0xffffu)
+
+/**
+ * Set in the first key byte of a pending item, the value of a streamed write
+ * that is not committed yet. Keys are ASCII, so no lookup by a real key
+ * matches a pending item.
+ */
+#define KVE_PENDING_FLAG (0x80u)
+
+/** Keys of a streamed write are shorter than this. */
+#define KVE_STREAM_KEY_MAX_LENGTH 64
 
 typedef struct itemHeader_s {
   uint16_t full_length;
@@ -66,7 +77,7 @@ int kveStorageWriteItem(kveMemory_t *kve, size_t address, const char* key, const
  * 
  * The hole MUST be at least 3 bytes wide. No check is done in this function!
  * 
- * Return the full length of the item in memory
+ * Return the full length of the item in memory, 0 when the write failed
  */
 uint16_t kveStorageWriteHole(kveMemory_t *kve, size_t address, size_t full_length);
 
@@ -75,7 +86,7 @@ uint16_t kveStorageWriteHole(kveMemory_t *kve, size_t address, size_t full_lengt
  * No check is done in this function, there should be
  * at least 2 bytes available at address
  * 
- * Return the full length of the item in memory
+ * Return the full length of the item in memory, 0 when the write failed
  */
 uint16_t kveStorageWriteEnd(kveMemory_t *kve, size_t address);
 
@@ -86,6 +97,29 @@ uint16_t kveStorageWriteEnd(kveMemory_t *kve, size_t address);
 void kveStorageMoveMemory(kveMemory_t *kve, size_t sourceAddress, size_t destinationAddress, size_t length);
 
 size_t kveStorageFindItemByKey(kveMemory_t *kve, size_t address, const char * key);
+
+/** Find the pending item of key, see KVE_PENDING_FLAG. */
+size_t kveStorageFindPendingItem(kveMemory_t *kve, size_t address, const char * key);
+
+/** Write the header and the marked key of a pending item of key with room
+ * for length bytes of data, over the end tag at address. The data is not
+ * written.
+ *
+ * The end tag that follows the item must be written before: full_length is
+ * written last, so the item only enters the table once its key is there.
+ * No other check is done, as for kveStorageWriteItem(). The key must be
+ * shorter than KVE_STREAM_KEY_MAX_LENGTH.
+ *
+ * Return the full length of the item in memory, 0 when a write failed
+ */
+uint16_t kveStorageWritePendingItem(kveMemory_t *kve, size_t address, const char* key, size_t length);
+
+/** Clear the pending flag of the item at address, which makes it an item of
+ * key. False when the write failed. */
+bool kveStorageClearPending(kveMemory_t *kve, size_t address, const char* key);
+
+/** True when the item at address, which is not a hole, is pending. */
+bool kveStorageIsPending(kveMemory_t *kve, size_t address);
 
 /** Find and return the address of the end of table
  * 

@@ -386,8 +386,12 @@ void bccam_firmware_uart_client_observe(
     bccam_uart_runtime_apiservice_tx_credit(&client->runtime);
   observation->apiservice_rx_slots =
     bccam_uart_runtime_apiservice_rx_slots(&client->runtime);
-  observation->apiservice_schema_module_count =
-    bccam_uart_runtime_apiservice_schema_module_count(&client->runtime);
+  observation->apiservice_contract_count =
+    bccam_uart_runtime_apiservice_contract_count(&client->runtime);
+  observation->apiservice_contracts_declared =
+    bccam_uart_runtime_apiservice_contracts_declared(&client->runtime);
+  observation->apiservice_refusal =
+    bccam_uart_runtime_apiservice_refusal(&client->runtime);
   observation->advertised_service_count = client->runtime.link.service_count;
   observation->apiservice_probe_done =
     bccam_uart_runtime_apiservice_probe_done(&client->runtime);
@@ -400,13 +404,13 @@ bool bccam_firmware_uart_client_apiservice_descriptor(
     bccam_uart_link_apiservice_binding(&client->runtime.link, descriptor);
 }
 
-const bccam_uart_apiservice_schema_module_t *
-bccam_firmware_uart_client_apiservice_schema_module(
+const bccam_uart_apiservice_contract_t *
+bccam_firmware_uart_client_apiservice_contract(
   const bccam_firmware_uart_client_t *client,
   uint8_t index) {
   if (client == NULL) {
     return NULL;
   }
 
-  return bccam_uart_runtime_apiservice_schema_module(&client->runtime, index);
+  return bccam_uart_runtime_apiservice_contract(&client->runtime, index);
 }

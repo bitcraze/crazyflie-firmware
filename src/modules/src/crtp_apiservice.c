@@ -154,11 +154,17 @@ static uint8_t notifyOut[MAX_MESSAGE];
 static ApiserviceListener notifyListener;
 #endif
 
+/** A received packet and whether its link is trusted (crtpRxLinkIsTrusted()). */
+typedef struct {
+  CRTPPacket packet;
+  bool trusted;
+} rxPacket_t;
+
 #ifndef UNIT_TEST_MODE
 static TaskHandle_t task;
 static xQueueHandle rxQueue;
 static uint32_t rxDropped;
-STATIC_MEM_QUEUE_ALLOC(rxQueue, RX_QUEUE_LENGTH, sizeof(CRTPPacket));
+STATIC_MEM_QUEUE_ALLOC(rxQueue, RX_QUEUE_LENGTH, sizeof(rxPacket_t));
 STATIC_MEM_TASK_ALLOC(crtpApiserviceTask, CRTP_APISERVICE_TASK_STACKSIZE);
 #endif
 
@@ -664,8 +670,12 @@ static void receivingFail(int status)
   slotFree(slot);
 }
 
-/** Check fragment 0 and take a slot. Answers and returns NULL on failure. */
-static apiserviceSlot_t *startMessage(const uint8_t *payload, size_t length)
+/**
+ * Check fragment 0 and take a slot, for a message from a trusted link or
+ * not. Answers and returns NULL on failure.
+ */
+static apiserviceSlot_t *startMessage(const uint8_t *payload, size_t length,
+                                      bool trusted)
 {
   if (length < UPLINK_HEADER + 2u) {
     return NULL;   // No request ID to answer with.
@@ -706,6 +716,7 @@ static apiserviceSlot_t *startMessage(const uint8_t *payload, size_t length)
   slot->request.responseCapacity = sizeof(slot->buffer);
   slot->request.complete = onComplete;
   slot->request.user = slot;
+  slot->request.trusted = trusted;
   slotSetState(slot, SLOT_RECEIVING);
   return slot;
 }
@@ -722,7 +733,7 @@ static void submit(apiserviceSlot_t *slot)
   }
 }
 
-static void handleTunnel(CRTPPacket *packet)
+static void handleTunnel(CRTPPacket *packet, bool trusted)
 {
   if (packet->size == 0u) {
     return;
@@ -736,7 +747,7 @@ static void handleTunnel(CRTPPacket *packet)
     if (receiving != NULL) {
       receivingFail(EBADMSG);
     }
-    receiving = startMessage(payload, length);
+    receiving = startMessage(payload, length, trusted);
     if (receiving == NULL) {
       return;
     }
@@ -744,7 +755,9 @@ static void handleTunnel(CRTPPacket *packet)
     length -= UPLINK_HEADER;
   } else if (receiving == NULL) {
     return;   // Ignoring until the next index 0.
-  } else if (index != receiving->nextIndex) {
+  } else if (index != receiving->nextIndex || trusted != receiving->request.trusted) {
+    // A fragment from a link of another trust than fragment 0 breaks the
+    // sequence too: a message has one origin.
     receivingFail(EBADMSG);
     return;
   }
@@ -764,7 +777,7 @@ static void handleTunnel(CRTPPacket *packet)
   }
 }
 
-static void handlePacket(CRTPPacket *packet)
+static void handlePacket(CRTPPacket *packet, bool trusted)
 {
   switch (packet->channel) {
     case CHANNEL_CATALOG:
@@ -774,7 +787,7 @@ static void handlePacket(CRTPPacket *packet)
       handleEndpointCommand(packet);
       break;
     case CHANNEL_TUNNEL:
-      handleTunnel(packet);
+      handleTunnel(packet, trusted);
       break;
     default:
       break;
@@ -784,10 +797,14 @@ static void handlePacket(CRTPPacket *packet)
 // ---- Task ----
 
 #ifndef UNIT_TEST_MODE
-/** CRTP RX task: copy, never block. */
+/** CRTP RX task: copy, with the trust of its link, never block. */
 static void onPacket(CRTPPacket *packet)
 {
-  if (xQueueSend(rxQueue, packet, 0) == pdTRUE) {
+  rxPacket_t received = {
+    .packet = *packet,
+    .trusted = crtpRxLinkIsTrusted(),
+  };
+  if (xQueueSend(rxQueue, &received, 0) == pdTRUE) {
     xTaskNotifyGive(task);
   } else {
     rxDropped++;
@@ -805,9 +822,9 @@ static void crtpApiserviceTask(void *arg)
     }
 #endif
     ulTaskNotifyTake(pdTRUE, wait);
-    CRTPPacket packet;
-    while (xQueueReceive(rxQueue, &packet, 0) == pdTRUE) {
-      handlePacket(&packet);
+    rxPacket_t received;
+    while (xQueueReceive(rxQueue, &received, 0) == pdTRUE) {
+      handlePacket(&received.packet, received.trusted);
     }
     sendDownlink();
   }
@@ -840,7 +857,12 @@ bool crtpApiserviceTest(void)
 #ifdef UNIT_TEST_MODE
 void crtpApiserviceHandlePacketForTest(CRTPPacket *packet)
 {
-  handlePacket(packet);
+  handlePacket(packet, true);
+}
+
+void crtpApiserviceHandlePacketFromForTest(CRTPPacket *packet, bool trusted)
+{
+  handlePacket(packet, trusted);
 }
 
 void crtpApiserviceFinishSlotsForTest(void)

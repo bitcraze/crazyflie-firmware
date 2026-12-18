@@ -63,9 +63,12 @@ Answer:
 | Byte | Description |
 |------|-------------|
 | 0    | getProtocolVersion (0) |
-| 1    | Version |
+| 1    | Major version |
+| 2    | Minor version |
+| 3-4  | Reserved, 0 |
 
-Returns the CRTP protocol version. See the
+Returns the CRTP protocol version as major and minor. Clients that only read byte 1 see the major version. Firmware
+released before the minor version was introduced sends 0 in byte 2. See the
 [protocol versioning and stability guarantee](index.md#protocol-version-and-stability-guarantee) documentation for more
 information.
 

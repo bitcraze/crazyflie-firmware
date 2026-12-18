@@ -14,6 +14,11 @@ bool syslink2_apiservice_channel_runtime_ready(void) {
   return bccam_uart_runtime_apiservice_ready(runtime);
 }
 
+bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t length,
+                                                 uint8_t *flags) {
+  return bccam_uart_runtime_apiservice_namespace_flags(runtime, ns, length, flags);
+}
+
 void syslink2_apiservice_channel_open(void) {
   bccam_uart_runtime_grant_apiservice_rx_credit(runtime);
 }

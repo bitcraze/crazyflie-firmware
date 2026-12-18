@@ -21,6 +21,13 @@ bool bccam_uart_runtime_apiservice_ready(bccam_uart_runtime_t *r) {
   seen_runtime = r;
   return fake_ready;
 }
+bool bccam_uart_runtime_apiservice_namespace_flags(bccam_uart_runtime_t *r,
+                                                   const uint8_t *ns, size_t length,
+                                                   uint8_t *flags) {
+  seen_runtime = r;
+  *flags = length == 4u && memcmp(ns, "wifi", 4u) == 0 ? 0x01u : 0u;
+  return fake_ready;
+}
 void bccam_uart_runtime_grant_apiservice_rx_credit(bccam_uart_runtime_t *r) {
   seen_runtime = r;
   grants++;
@@ -64,6 +71,17 @@ void testRuntimeReadyIsPassedOnWithStoredRuntime(void) {
   TEST_ASSERT_FALSE(syslink2_apiservice_channel_runtime_ready());
   fake_ready = true;
   TEST_ASSERT_TRUE(syslink2_apiservice_channel_runtime_ready());
+  TEST_ASSERT_EQUAL_PTR(&runtime, seen_runtime);
+}
+
+void testNamespaceFlagsArePassedOnWithStoredRuntime(void) {
+  uint8_t flags = 0xffu;
+  TEST_ASSERT_FALSE(syslink2_apiservice_channel_namespace_flags((const uint8_t *)"wifi", 4u,
+                                                                &flags));
+  fake_ready = true;
+  TEST_ASSERT_TRUE(syslink2_apiservice_channel_namespace_flags((const uint8_t *)"wifi", 4u,
+                                                               &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x01u, flags);
   TEST_ASSERT_EQUAL_PTR(&runtime, seen_runtime);
 }
 

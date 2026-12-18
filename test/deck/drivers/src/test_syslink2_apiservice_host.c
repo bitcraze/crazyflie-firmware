@@ -25,6 +25,13 @@ static unsigned receives;
 
 void syslink2_apiservice_channel_init(bccam_uart_runtime_t *r) { init_runtime = r; }
 bool syslink2_apiservice_channel_runtime_ready(void) { return runtime_ready; }
+bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t length,
+                                                 uint8_t *flags) {
+  (void)ns;
+  (void)length;
+  *flags = 0u;
+  return true;
+}
 void syslink2_apiservice_channel_open(void) { opens++; }
 bool syslink2_apiservice_channel_can_send(void) { return can_send; }
 syslink2_apiservice_send_result_t syslink2_apiservice_channel_send(

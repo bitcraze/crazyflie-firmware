@@ -46,6 +46,8 @@ bool crtpApiserviceTest(void);
 #ifdef UNIT_TEST_MODE
 /** Handle one CRTP port 10 packet, as the bridge task does. */
 void crtpApiserviceHandlePacketForTest(CRTPPacket *packet);
+/** handlePacket() for a packet from a trusted link or not; the hook above is trusted. */
+void crtpApiserviceHandlePacketFromForTest(CRTPPacket *packet, bool trusted);
 /** Send or drop the responses of completed slots, as the bridge task does. */
 void crtpApiserviceFinishSlotsForTest(void);
 /** Run the downlink step of the task: responses, notifications, losses. */

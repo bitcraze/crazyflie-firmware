@@ -16,13 +16,14 @@ Unless otherwise noted, this protocol documentation covers `Crazyflie 2.x` (incl
 In order to allow for improvement and breaking change the protocol is versioned.
 The version is available using the [getProtocolVersion](crtp_platform#get-protocol-version) packet.
 
-The current version is defined in the constant `CRTP_PROTOCOL_VERSION`.
+The version has a major and a minor part, written `<major>.<minor>`. The current version is defined in the constants
+`CRTP_PROTOCOL_VERSION_MAJOR` (major) and `CRTP_PROTOCOL_VERSION_MINOR` (minor).
 
-When removing functionality from the protocol, packet will be deprecated for at least one version before being removed.
-Deprecated functionality prints a Warning in the [console](crtp_console). This rule allows for the Crazyflie firmware
-to evolve and remove old functionalities when needed and for a client or lib to have some compatibility guarantee.
-For example if a client support the protocol version 5, it is guarantee to work with version 6 but should likely
-not accept to connect a Crazyflie on version 7 of the protocol.
+- The minor version is bumped for backwards compatible additions, such as new ports, channels or commands.
+- The major version is bumped when functionality is deprecated or removed, and the minor version is then reset to 0.
+
+Firmware released before the minor version was introduced reports minor version 0.
+
 
 ## Communication stack
 

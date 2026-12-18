@@ -121,7 +121,11 @@ static const DeckDriver bigquad_deck = {
   .pid = 0x05,
   .name = "bcBigQuad",
 
+#ifdef CONFIG_DECK_BIGQUAD_ENABLE_OSD
+  .usedPeriph = DECK_USING_TIMER3 | DECK_USING_TIMER14 | DECK_USING_UART1,
+#else
   .usedPeriph = DECK_USING_TIMER3 | DECK_USING_TIMER14,
+#endif
   .usedGpio = DECK_USING_PA2 | DECK_USING_PA3 | DECK_USING_IO_3 |
               DECK_USING_IO_2 | DECK_USING_PA7,
   .init = bigquadInit,

@@ -35,6 +35,10 @@ the availability of the commands in the info bit fields.
 Some decks can not be reset to bootloader mode by a client and will automatically be set in bootloader mode when the
 Crazyflie detects that the deck firmware is incompatible with the Crazyflie firmware.
 
+The `Supports upgrade` bit tells if the firmware can be upgraded with the decks that are currently installed. It is 0
+when another deck uses a peripheral that is needed for flashing, for instance for a Camera Deck installed together with
+a Lighthouse deck. Clients must check this bit before resetting a deck to bootloader mode, and skip the deck if it is 0.
+
 
 ## Memory layout
 
@@ -91,7 +95,7 @@ Bit field 1:
 | 1   | Is started              | the deck is in start up mode, data is not reliable yet     | deck has started, data is reliable                  |
 | 2   | Supports read           | read not supported                                         | memory is readable                                  |
 | 3   | Supports write          | write not supported                                        | memory is writeable                                 |
-| 4   | Supports upgrade        | no upgradable firmware                                     | firmware upgrades possible                          |
+| 4   | Supports upgrade        | no upgradable firmware, or not with the installed decks    | firmware upgrades possible                          |
 | 5   | Upgrade required        | the firmware is up to date                                 | the firmware must be be upgraded                    |
 | 6   | Bootloader active       | the deck is running FW                                     | the deck is in bootloader mode, ready to receive FW |
 | 7   | Reserved                |                                                            |                                                     |
@@ -161,6 +165,11 @@ static const DeckDriver my_dek = {
 
 Implement the `propertiesQuery()` function to let the system know what properties and capabilities the memory mapping
 for your deck supports.
+
+If the firmware can not be upgraded with the decks that are installed, include `DECK_MEMORY_MASK_UPGRADE_BLOCKED` in the
+returned properties to clear the `Supports upgrade` bit. The driver must also refuse to enter bootloader mode, since the
+reset command is still forwarded to it. Use `deckFindPeriphUser()` to find out if another deck uses a
+peripheral that is only needed for flashing.
 
 Also implement the `write_mem` and `read_mem` functions as needed, depending on the capabilities of the deck.
 

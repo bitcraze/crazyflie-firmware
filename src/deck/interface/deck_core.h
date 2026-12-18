@@ -216,6 +216,10 @@ typedef bool (deckMemoryRead)(const uint32_t vAddr, const uint8_t len, uint8_t* 
 #define DECK_MEMORY_MASK_UPGRADE_REQUIRED 2
 #define DECK_MEMORY_MASK_BOOT_LOADER_ACTIVE 4
 #define DECK_MEMORY_MASK_SUPPORTS_HOT_RESTART 8
+// The deck supports upgrades, but not right now, for example because another
+// deck uses a peripheral needed for flashing. Clients then see the memory as
+// not supporting upgrades, and skip it.
+#define DECK_MEMORY_MASK_UPGRADE_BLOCKED 16
 
 /**
  * @brief Definition of function to query a deck for properties related to memory
@@ -263,6 +267,25 @@ typedef struct deckMemDef_s {
 int deckCount(void);
 
 DeckInfo * deckInfo(int i);
+
+/**
+ * @brief Find another installed deck that uses a peripheral
+ *
+ * For a deck that needs a peripheral only at times, for example to flash its
+ * firmware. Such a peripheral is not declared in usedPeriph, as that would stop
+ * the deck from being used together with other decks. Instead, the driver calls
+ * this function before using the peripheral.
+ *
+ * A deck using the pins of the peripheral as GPIOs is also a user of it. Shared
+ * buses (I2C and SPI) are ignored.
+ *
+ * The result does not change after the deck enumeration.
+ *
+ * @param self   The deck asking, it is not considered as a user
+ * @param periph The peripheral(s), DECK_USING_XXX definitions
+ * @return The first other deck using one of the peripherals, NULL if there is none
+ */
+const DeckInfo *deckFindPeriphUser(const DeckInfo *self, uint32_t periph);
 
 /* Defined Types */
 #define DECK_INFO_NAME 1

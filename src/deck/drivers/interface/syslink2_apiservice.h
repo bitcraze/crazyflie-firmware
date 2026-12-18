@@ -59,5 +59,13 @@ void syslink2_apiservice_set_unsolicited_handler(
 /** The ready flag. Requests are sent to the deck only while ready. */
 bool syslink2_apiservice_is_ready(void);
 
+/**
+ * The flags of the deck's contract at namespace ns[0..length), 0 when there
+ * is none. False while the deck's contracts are not known. Callable from any
+ * task.
+ */
+bool syslink2_apiservice_namespace_flags(const uint8_t *ns, size_t length,
+                                         uint8_t *flags);
+
 /** One step. Called only from the API Service task, and from host tests. */
 void syslink2_apiservice_step(uint32_t now_ticks);

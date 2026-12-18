@@ -182,7 +182,7 @@ static void populate_status_from_live(bccam_uart_service_status_t *status) {
   status->tx_flushes = observation.tx_flushes;
   status->last_error = observation.last_error;
   status->apiservice_probe_done = observation.apiservice_probe_done ? 1u : 0u;
-  status->apiservice_schema_count = observation.apiservice_schema_module_count;
+  status->apiservice_contract_count = observation.apiservice_contract_count;
 }
 
 static void store_service_status_cache(
@@ -367,6 +367,8 @@ static const char *apiservice_probe_phase_name(
       return "WAITING_FOR_RESPONSE";
     case BCCAM_UART_APISERVICE_PROBE_DONE:
       return "DONE";
+    case BCCAM_UART_APISERVICE_PROBE_REFUSED:
+      return "REFUSED";
   }
 
   return "UNKNOWN";
@@ -685,6 +687,8 @@ static const char *startup_phase_message(void) {
       return "startup stopped after sending the API Service request, before a valid response was received.";
     case BCCAM_UART_APISERVICE_PROBE_DONE:
       return "startup completed.";
+    case BCCAM_UART_APISERVICE_PROBE_REFUSED:
+      return "startup stopped because the API Service contracts of the camera deck cannot be used by this Crazyflie firmware.";
   }
 
   return "startup stopped in an unknown state.";
@@ -734,18 +738,18 @@ static void log_apiservice_probe_progress(void) {
   observe_firmware_client(&observation);
 
   if (!apiservice_probe_logged && observation.apiservice_probe_done) {
-    const uint8_t module_count = observation.apiservice_schema_module_count;
+    const uint8_t contract_count = observation.apiservice_contract_count;
 
-    DEBUG_PRINT("UART API Service schema modules: %u\n", module_count);
-    for (uint8_t i = 0; i < module_count; i++) {
-      const bccam_uart_apiservice_schema_module_t *module =
-        bccam_firmware_uart_client_apiservice_schema_module(&firmware_client, i);
-      if (module != NULL) {
-        DEBUG_PRINT("UART API Service schema %s: %s %u.%u\n",
-                    module->namespace,
-                    module->contract_id,
-                    module->major,
-                    module->minor);
+    DEBUG_PRINT("UART API Service contracts: %u\n", contract_count);
+    for (uint8_t i = 0; i < contract_count; i++) {
+      const bccam_uart_apiservice_contract_t *contract =
+        bccam_firmware_uart_client_apiservice_contract(&firmware_client, i);
+      if (contract != NULL) {
+        DEBUG_PRINT("UART API Service contract %s: %u.%u flags 0x%02x\n",
+                    contract->namespace,
+                    contract->major,
+                    contract->minor,
+                    contract->flags);
       }
     }
     apiservice_probe_logged = true;
@@ -779,8 +783,10 @@ static void start_firmware_establishment_at(TickType_t now) {
 #endif
   reset_apiservice_probe_logging();
   service_state = BCCAM_UART_SERVICE_STATE_FW_ESTABLISHING;
-  firmware_startup_deadline_tick =
-    (uint32_t)now + M2T(BCCAM_FW_STARTUP_TIMEOUT_MS);
+  // Armed by the next poll of the link. Not from now, which is from before the
+  // reset. The reset takes 2 s, and seconds more when another deck keeps the I2C
+  // bus busy: the Lighthouse driver reads its whole bitstream at startup.
+  firmware_startup_deadline_tick = 0;
   update_service_status_cache();
 }
 
@@ -790,7 +796,33 @@ static void start_firmware_establishment(void) {
 }
 #endif
 
+const char *bccam_uart_service_bootloader_blocked_by(void) {
+#ifdef CONFIG_DEBUG_PRINT_ON_UART1
+  return "debug prints";
+#else
+  const DeckInfo *user =
+    deckFindPeriphUser(deck_controller.deck_info, DECK_USING_UART1);
+  if (user != NULL) {
+    return (user->driver->name != NULL) ? user->driver->name : "another deck";
+  }
+  if (bccam_bootloader_uart_client_uart_in_use()) {
+    return "an app or another driver";
+  }
+  return NULL;
+#endif
+}
+
 static bool handle_enter_bootloader_request(void) {
+  // Checked before anything is touched: the firmware link stays up and the deck
+  // is not reset. UART1 must not be used at all, its baudrate would change under
+  // the current user and the QCC would drive its RX line.
+  const char *blocked_by = bccam_uart_service_bootloader_blocked_by();
+  if (blocked_by != NULL) {
+    DEBUG_PRINT("ERROR: bcCam can not enter bootloader, UART1 is used by %s\n",
+                blocked_by);
+    return false;
+  }
+
   if (service_state == BCCAM_UART_SERVICE_STATE_ISP_COMPLETE) {
     reset_flash_session();
     service_state = BCCAM_UART_SERVICE_STATE_ISP_ENTERING;
@@ -992,6 +1024,34 @@ static void report_firmware_startup_recovery(const char *phase_message) {
   }
 }
 
+/** Say why the probe refused the deck's contracts, if it did. */
+static void report_apiservice_refusal(void) {
+  bccam_firmware_uart_client_observation_t observation;
+  observe_firmware_client(&observation);
+  switch (observation.apiservice_refusal) {
+    case BCCAM_UART_APISERVICE_REFUSAL_TOO_MANY_CONTRACTS:
+      DEBUG_PRINT("bcCam UART: the deck declares %u API Service contracts, this Crazyflie firmware holds at most %u.\n",
+                  observation.apiservice_contracts_declared,
+                  BCCAM_UART_APISERVICE_MAX_CONTRACTS);
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_NAMESPACE_TOO_LONG:
+      DEBUG_PRINT("bcCam UART: API Service contract %u has a namespace longer than the %u bytes this Crazyflie firmware holds.\n",
+                  observation.apiservice_contract_count,
+                  BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN);
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_MALFORMED:
+      DEBUG_PRINT("bcCam UART: the deck's list of API Service contracts is malformed (at entry %u).\n",
+                  observation.apiservice_contract_count);
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER:
+      DEBUG_PRINT("bcCam UART: the deck cannot list its API Service contracts (meta.contract); update the camera deck firmware.\n");
+      break;
+    case BCCAM_UART_APISERVICE_REFUSAL_NONE:
+    default:
+      break;
+  }
+}
+
 static void report_firmware_startup_incompatible(const char *phase_message) {
 #if defined(UNIT_TEST) || defined(UNIT_TEST_MODE)
   test_incompatible_report_count++;
@@ -1000,6 +1060,7 @@ static void report_firmware_startup_incompatible(const char *phase_message) {
   if (phase_message != NULL) {
     DEBUG_PRINT("bcCam UART: %s\n", phase_message);
   }
+  report_apiservice_refusal();
   report_advertised_services();
 }
 
@@ -1442,6 +1503,10 @@ static void service_poll_once_at(uint32_t now_ticks) {
   if (service_state == BCCAM_UART_SERVICE_STATE_FW_RESETTING) {
     start_firmware_establishment_at((TickType_t)now_ticks);
     if (service_state == BCCAM_UART_SERVICE_STATE_FW_ESTABLISHING) {
+#if !defined(UNIT_TEST) && !defined(UNIT_TEST_MODE)
+      // Resetting the deck took seconds
+      now_ticks = (uint32_t)xTaskGetTickCount();
+#endif
       poll_firmware_link_at(now_ticks);
     }
   } else if (service_state == BCCAM_UART_SERVICE_STATE_ISP_ENTERING) {

@@ -108,6 +108,11 @@ bool syslink2_apiservice_is_ready(void) {
   return ready;
 }
 
+bool syslink2_apiservice_namespace_flags(const uint8_t *ns, size_t length,
+                                         uint8_t *flags) {
+  return syslink2_apiservice_channel_namespace_flags(ns, length, flags);
+}
+
 void syslink2_apiservice_step(uint32_t now_ticks) {
   if (!initialized) {
     return;

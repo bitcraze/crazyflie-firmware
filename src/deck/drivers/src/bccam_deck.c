@@ -207,12 +207,12 @@ static uint8_t bcCamLogApiserviceDone(uint32_t timestamp, void *data) {
   return status.apiservice_probe_done;
 }
 
-static uint8_t bcCamLogSchemaCount(uint32_t timestamp, void *data) {
+static uint8_t bcCamLogContractCount(uint32_t timestamp, void *data) {
   (void)timestamp;
   (void)data;
   bccam_uart_service_status_t status;
   bccam_uart_service_get_status(&status);
-  return status.apiservice_schema_count;
+  return status.apiservice_contract_count;
 }
 
 static logByFunction_t driverStateLogDef = {
@@ -260,8 +260,8 @@ static logByFunction_t lastLinkErrorLogDef = {
 static logByFunction_t apiserviceDoneLogDef = {
   .acquireUInt8 = bcCamLogApiserviceDone,
 };
-static logByFunction_t schemaCountLogDef = {
-  .acquireUInt8 = bcCamLogSchemaCount,
+static logByFunction_t contractCountLogDef = {
+  .acquireUInt8 = bcCamLogContractCount,
 };
 
 static bool bcCamWriteFlash(const uint32_t memAddr, const uint8_t writeLen,
@@ -288,6 +288,10 @@ static uint8_t bcCamPropertiesQuery(void) {
 
   if (bccam_uart_service_state_has_active_bootloader(state)) {
     result |= DECK_MEMORY_MASK_BOOT_LOADER_ACTIVE;
+  }
+
+  if (bccam_uart_service_bootloader_blocked_by() != NULL) {
+    result |= DECK_MEMORY_MASK_UPGRADE_BLOCKED;
   }
 
   return result;
@@ -362,6 +366,11 @@ static void bcCamDeckInit(DeckInfo *info) {
 
   isInit = true;
   DEBUG_PRINT("bcCam deck initialized\n");
+
+  const char *blockedBy = bccam_uart_service_bootloader_blocked_by();
+  if (blockedBy != NULL) {
+    DEBUG_PRINT("bcCam firmware can not be updated, UART1 is used by %s\n", blockedBy);
+  }
 }
 
 #if defined(UNIT_TEST) || defined(UNIT_TEST_MODE)
@@ -386,10 +395,14 @@ static const DeckDriver bccam_deck = {
   .pid = 0x15,
   .name = "bcCam",
 
-  // UART2 carries the firmware link. UART1 reaches the QCC ROM bootloader; it
-  // is initialized on the first bootloader entry and stays initialized until
-  // the Crazyflie restarts.
-  .usedPeriph = DECK_USING_UART1 | DECK_USING_UART2,
+  // UART2 carries the firmware link. UART1 reaches the QCC ROM bootloader and is
+  // only used to flash the deck. It is not declared here, to allow the deck to be
+  // used with decks on UART1 such as the Lighthouse deck. Entering the bootloader
+  // is refused in that case, see bccam_uart_service_bootloader_blocked_by().
+  //
+  // UART1 is initialized on the first bootloader entry and stays initialized
+  // until the Crazyflie restarts.
+  .usedPeriph = DECK_USING_UART2,
 
   .memoryDef = &bcCamMemoryDef,
 
@@ -425,5 +438,5 @@ LOG_ADD_BY_FUNCTION(LOG_UINT8, rxSlots, &rxSlotsLogDef)
 LOG_ADD_BY_FUNCTION(LOG_UINT16, txFlushes, &txFlushesLogDef)
 LOG_ADD_BY_FUNCTION(LOG_INT32, lastErr, &lastLinkErrorLogDef)
 LOG_ADD_BY_FUNCTION(LOG_UINT8, apiserviceDone, &apiserviceDoneLogDef)
-LOG_ADD_BY_FUNCTION(LOG_UINT8, schemaCount, &schemaCountLogDef)
+LOG_ADD_BY_FUNCTION(LOG_UINT8, contractCount, &contractCountLogDef)
 LOG_GROUP_STOP(bcCam)

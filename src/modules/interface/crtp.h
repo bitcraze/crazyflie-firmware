@@ -30,8 +30,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/** Current version of the CRTP subsystem protocols. */
-#define CRTP_PROTOCOL_VERSION 14
+/** Current major version of the CRTP subsystem protocols. */
+#define CRTP_PROTOCOL_VERSION_MAJOR 13
+/** Current minor version of the CRTP subsystem protocols. */
+#define CRTP_PROTOCOL_VERSION_MINOR 1
 
 #define CRTP_MAX_DATA_SIZE 30
 
@@ -174,6 +176,20 @@ struct crtpLinkOperations
 };
 
 void crtpSetLink(struct crtpLinkOperations * lk);
+
+/**
+ * True for a link whose packets may change protected settings, such as the
+ * Wi-Fi credentials of a deck. The single place that decides trust: today
+ * only USB is trusted. The radio, which also carries BLE, and CPX are not.
+ */
+bool crtpLinkIsTrusted(const struct crtpLinkOperations *lk);
+
+/**
+ * crtpLinkIsTrusted() of the link that delivered the packet being handled.
+ * Only valid inside a port callback (crtpRegisterPortCB()), which runs in the
+ * CRTP RX task; false anywhere else.
+ */
+bool crtpRxLinkIsTrusted(void);
 
 /**
  * Check if the connection timeout has been reached, otherwise

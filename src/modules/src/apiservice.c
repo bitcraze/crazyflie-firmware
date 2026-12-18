@@ -33,6 +33,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "apiservice_protocol.h"
+
 /** Bit 7 of the kind byte: set for target-to-initiator messages. */
 #define APISERVICE_KIND_TI_BIT 0x80u
 /** First unsolicited kind (NOTIFY and reserved unsolicited kinds). */
@@ -191,6 +193,84 @@ static void wireIdRelease(ApiserviceEndpoint *endpoint, uint8_t wireId)
   taskEXIT_CRITICAL();
 }
 
+bool apiserviceEndpointPathFlags(const ApiserviceEndpoint *endpoint,
+                                 const uint8_t *path, size_t length,
+                                 uint8_t *flags)
+{
+  *flags = 0u;
+  if (endpoint->ops->namespaceFlags == NULL) {
+    return true;
+  }
+  size_t nsLength = 0u;
+  while (nsLength < length && path[nsLength] != '.') {
+    nsLength++;
+  }
+  return endpoint->ops->namespaceFlags(endpoint, path, nsLength, flags);
+}
+
+/** Bytes before the detail of an ERROR: kind, request_id, code, detail_len. */
+#define ERROR_HEADER 4u
+
+static const char accessDeniedDetail[] = "trusted link required";
+
+typedef enum {
+  ACCESS_ALLOWED = 0,
+  ACCESS_DENIED,
+  ACCESS_UNKNOWN,   ///< The endpoint does not know its contracts now.
+} access_t;
+
+/**
+ * Whether an untrusted request may reach the endpoint: GET always may, SET
+ * and CMD unless their namespace's contract has trusted-write. A message too
+ * short for its path is left to the endpoint, which answers it as malformed.
+ */
+static access_t untrustedAccess(const ApiserviceEndpoint *endpoint,
+                                const uint8_t *message, size_t length)
+{
+  const uint8_t kind = message[0];
+  if (kind != APISERVICE_KIND_SET && kind != APISERVICE_KIND_CMD) {
+    return ACCESS_ALLOWED;
+  }
+  if (length < 3u || 3u + (size_t)message[2] > length) {
+    return ACCESS_ALLOWED;
+  }
+  uint8_t flags;
+  if (!apiserviceEndpointPathFlags(endpoint, &message[3], message[2], &flags)) {
+    return ACCESS_UNKNOWN;
+  }
+  return (flags & APISERVICE_CONTRACT_TRUSTED_WRITE) != 0u ? ACCESS_DENIED :
+    ACCESS_ALLOWED;
+}
+
+/**
+ * Complete a refused request with ERROR access_denied, as the endpoint would
+ * answer: the originator's own ID in byte 1, the detail cut to fit.
+ */
+static void completeAccessDenied(ApiserviceEndpoint *endpoint,
+                                 ApiserviceRequest *request, uint8_t *message)
+{
+  request->endpoint = endpoint;
+  request->message = message;
+  request->originatorId = message[1];
+  request->wireId = message[1];
+  if (request->responseCapacity < ERROR_HEADER) {
+    request->complete(request, EMSGSIZE, 0u);
+    return;
+  }
+  size_t detailLength = sizeof(accessDeniedDetail) - 1u;
+  if (detailLength > request->responseCapacity - ERROR_HEADER) {
+    detailLength = request->responseCapacity - ERROR_HEADER;
+  }
+  // The response may be the message buffer: read byte 1 first, done above.
+  uint8_t *response = request->response;
+  response[0] = APISERVICE_KIND_ERROR;
+  response[1] = request->originatorId;
+  response[2] = APISERVICE_ERROR_ACCESS_DENIED;
+  response[3] = (uint8_t)detailLength;
+  memcpy(&response[ERROR_HEADER], accessDeniedDetail, detailLength);
+  request->complete(request, 0, ERROR_HEADER + detailLength);
+}
+
 int apiserviceSubmit(ApiserviceEndpoint *endpoint, ApiserviceRequest *request,
                   uint8_t *message, size_t length)
 {
@@ -204,6 +284,18 @@ int apiserviceSubmit(ApiserviceEndpoint *endpoint, ApiserviceRequest *request,
   }
   if (!endpoint->ops->isReady(endpoint)) {
     return ENOTCONN;
+  }
+  if (!request->trusted) {
+    switch (untrustedAccess(endpoint, message, length)) {
+      case ACCESS_DENIED:
+        completeAccessDenied(endpoint, request, message);
+        return 0;
+      case ACCESS_UNKNOWN:
+        return ENOTCONN;
+      case ACCESS_ALLOWED:
+      default:
+        break;
+    }
   }
   uint8_t wireId;
   if (!wireIdTake(endpoint, &wireId)) {

@@ -33,6 +33,12 @@ static syslink2_apiservice_frame_t rx;
 
 void syslink2_apiservice_channel_init(bccam_uart_runtime_t *r) { (void)r; }
 bool syslink2_apiservice_channel_runtime_ready(void) { return runtime_ready; }
+/* The deck's contracts: wifi is trusted-write. Known while ready. */
+bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t length,
+                                                 uint8_t *flags) {
+  *flags = length == 4u && memcmp(ns, "wifi", 4u) == 0 ? 0x01u : 0u;
+  return runtime_ready;
+}
 void syslink2_apiservice_channel_open(void) {}
 bool syslink2_apiservice_channel_can_send(void) { return true; }
 syslink2_apiservice_send_result_t syslink2_apiservice_channel_send(
@@ -373,4 +379,30 @@ void testQueueFullIsNoBuffersAndFreesTable(void) {
   }
   TEST_ASSERT_EQUAL_UINT(1, extra.calls);
   TEST_ASSERT_EQUAL_UINT8(SYSLINK2_APISERVICE_REQUEST_QUEUE_LENGTH, extra.buffer[4]);
+}
+
+void testUntrustedWriteToTheDecksTrustedWriteNamespaceNeverReachesTheDeck(void) {
+  runtime_ready = true;
+  step();
+  originator_t o;
+  const uint8_t set[] = {0x02, 7, 9, 'w', 'i', 'f', 'i', '.', 'm', 'o', 'd', 'e', 0x10, 1, 2};
+  originator_init(&o, set, sizeof(set));
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(ep, &o.request, o.buffer, sizeof(set)));
+  TEST_ASSERT_EQUAL_UINT(1, o.calls);
+  TEST_ASSERT_EQUAL(0, o.status);
+  TEST_ASSERT_EQUAL_HEX8(0x82, o.buffer[0]);
+  TEST_ASSERT_EQUAL_HEX8(7, o.buffer[1]);
+  TEST_ASSERT_EQUAL_HEX8(0x0a, o.buffer[2]);
+  step();
+  step();
+  TEST_ASSERT_EQUAL_UINT(0, sends);
+
+  // Over a trusted link it is sent.
+  originator_init(&o, set, sizeof(set));
+  o.request.trusted = true;
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(ep, &o.request, o.buffer, sizeof(set)));
+  step();
+  step();
+  TEST_ASSERT_EQUAL_UINT(1, sends);
+  TEST_ASSERT_EQUAL_HEX8(0x02, sent.data[0]);
 }

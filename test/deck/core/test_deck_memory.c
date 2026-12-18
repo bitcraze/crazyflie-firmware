@@ -217,6 +217,22 @@ void testOneDeckUpgradePrimarySupported() {
     TEST_ASSERT_EQUAL_UINT8(MASK_IS_VALID | MASK_SUPPORTS_WRITE | MASK_SUPPORTS_UPGRADE, buffer[DECK_0_INFO_PRIMARY]);
 }
 
+void testOneDeckUpgradeBlockedIsNotSupported() {
+    // Fixture
+    stockPrimaryMemDef.write = mockWrite;
+    stockPrimaryMemDef.supportsUpgrade = true;
+    stockDeckPropertiesPrimary = DECK_MEMORY_MASK_UPGRADE_BLOCKED;
+
+    deckCount_ExpectAndReturn(1);
+    deckInfo_ExpectAndReturn(0, &stockInfo);
+
+    // Test
+    handleMemRead(0, 0, BUF_SIZE, buffer);
+
+    // Assert
+    TEST_ASSERT_EQUAL_UINT8(MASK_IS_VALID | MASK_SUPPORTS_WRITE, buffer[DECK_0_INFO_PRIMARY]);
+}
+
 void testOneDeckPrimaryStarted() {
     // Fixture
     stockDeckPropertiesPrimary = DECK_MEMORY_MASK_STARTED;

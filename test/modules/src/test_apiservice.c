@@ -78,6 +78,22 @@ static int fakeSubmit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *req
 
 static const ApiserviceEndpointOps fakeOps = {fakeIsReady, fakeSubmit};
 
+/** Contracts of the flagged fake: "wifi" is trusted-write. */
+static bool contractsKnown;
+
+static bool fakeNamespaceFlags(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
+                               size_t length, uint8_t *flags) {
+  (void)endpoint;
+  *flags = length == 4u && memcmp(ns, "wifi", 4u) == 0 ? 0x01u : 0u;
+  return contractsKnown;
+}
+
+static const ApiserviceEndpointOps flaggedOps = {
+  .isReady = fakeIsReady,
+  .submit = fakeSubmit,
+  .namespaceFlags = fakeNamespaceFlags,
+};
+
 static ApiserviceEndpoint endpoints[260];
 static size_t nextEndpoint;
 
@@ -137,6 +153,7 @@ void setUp(void) {
   apiserviceResetForTest();
   memset(fakes, 0, sizeof(fakes));
   nextEndpoint = 0u;
+  contractsKnown = true;
 }
 
 void tearDown(void) {}
@@ -546,4 +563,172 @@ void testNotifyDropsBadMessagesAndBeforeFreeze(void) {
   const uint8_t future[] = {0xc1};
   apiserviceEndpointNotify(a, future, sizeof(future));
   TEST_ASSERT_EQUAL_UINT(1, r.calls);
+}
+
+// ---- Trusted-write namespaces ----
+
+static ApiserviceEndpoint *flaggedReadyEndpoint(void) {
+  ApiserviceEndpoint *endpoint = newEndpoint("deck:flagged");
+  endpoint->ops = &flaggedOps;
+  TEST_ASSERT_EQUAL(0, apiserviceEndpointRegister(endpoint));
+  apiserviceEndpointFreeze();
+  fakes[0].ready = true;
+  fakes[0].completeInSubmit = true;
+  return endpoint;
+}
+
+/** Submit [kind, 7, path] and a u8 TLV, from a trusted link or not. */
+static int submitPath(ApiserviceEndpoint *endpoint, Originator *o, uint8_t kind,
+                      const char *path, bool trusted) {
+  uint8_t message[64];
+  size_t at = 0u;
+  message[at++] = kind;
+  message[at++] = 7u;
+  message[at++] = (uint8_t)strlen(path);
+  memcpy(&message[at], path, strlen(path));
+  at += strlen(path);
+  if (kind != 0x01u) {
+    message[at++] = 0x10u;
+    message[at++] = 1u;
+    message[at++] = 0x2au;
+  }
+  originatorInit(o, message, at);
+  o->request.trusted = trusted;
+  return apiserviceSubmit(endpoint, &o->request, o->buffer, at);
+}
+
+static void assertAccessDenied(const Originator *o) {
+  static const char detail[] = "trusted link required";
+  TEST_ASSERT_EQUAL_UINT(1u, o->completion.calls);
+  TEST_ASSERT_EQUAL(0, o->completion.status);
+  TEST_ASSERT_EQUAL_UINT(4u + sizeof(detail) - 1u, o->completion.length);
+  const uint8_t header[] = {0x82, 7u, 0x0a, sizeof(detail) - 1u};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(header, o->buffer, sizeof(header));
+  TEST_ASSERT_EQUAL_MEMORY(detail, &o->buffer[4], sizeof(detail) - 1u);
+}
+
+static void assertSent(const Originator *o, unsigned submits) {
+  TEST_ASSERT_EQUAL_UINT(submits, fakes[0].submits);
+  TEST_ASSERT_EQUAL_UINT(1u, o->completion.calls);
+  TEST_ASSERT_EQUAL_HEX8(0x80, o->buffer[0]);
+}
+
+void testUntrustedSetAndCmdUnderTrustedWriteAreDenied(void) {
+  ApiserviceEndpoint *endpoint = flaggedReadyEndpoint();
+  Originator o;
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "wifi.ssid", false));
+  assertAccessDenied(&o);
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x03, "wifi.scan", false));
+  assertAccessDenied(&o);
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "wifi.ap.ssid", false));
+  assertAccessDenied(&o);
+  // A path without '.' is its own namespace.
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "wifi", false));
+  assertAccessDenied(&o);
+  TEST_ASSERT_EQUAL_UINT(0u, fakes[0].submits);
+  // No wire ID was taken.
+  TEST_ASSERT_EQUAL_UINT32(0u, endpoint->wireIdsInFlight[0]);
+}
+
+void testOtherRequestsAreSent(void) {
+  ApiserviceEndpoint *endpoint = flaggedReadyEndpoint();
+  Originator o;
+  // GET is never refused.
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x01, "wifi.ssid", false));
+  assertSent(&o, 1u);
+  // A trusted request may write.
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "wifi.ssid", true));
+  assertSent(&o, 2u);
+  TEST_ASSERT_TRUE(fakes[0].last->trusted);
+  // Other namespaces, prefixes included, are open.
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "camera.exposure", false));
+  assertSent(&o, 3u);
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "wifis.ssid", false));
+  assertSent(&o, 4u);
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x03, "wif.scan", false));
+  assertSent(&o, 5u);
+}
+
+void testMalformedPathIsLeftToTheEndpoint(void) {
+  ApiserviceEndpoint *endpoint = flaggedReadyEndpoint();
+  Originator o;
+  // path_len runs past the message, and a message too short for a path.
+  const uint8_t pastEnd[] = {0x02, 7, 10, 'w', 'i', 'f', 'i'};
+  originatorInit(&o, pastEnd, sizeof(pastEnd));
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(endpoint, &o.request, o.buffer, sizeof(pastEnd)));
+  const uint8_t noPath[] = {0x02, 7};
+  originatorInit(&o, noPath, sizeof(noPath));
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(endpoint, &o.request, o.buffer, sizeof(noPath)));
+  TEST_ASSERT_EQUAL_UINT(2u, fakes[0].submits);
+}
+
+void testUnknownContractsRefuseUntrustedWritesOnly(void) {
+  ApiserviceEndpoint *endpoint = flaggedReadyEndpoint();
+  Originator o;
+  contractsKnown = false;
+  TEST_ASSERT_EQUAL(ENOTCONN, submitPath(endpoint, &o, 0x02, "camera.exposure", false));
+  TEST_ASSERT_EQUAL_UINT(0u, o.completion.calls);
+  TEST_ASSERT_EQUAL_HEX8(7u, o.buffer[1]);
+  TEST_ASSERT_EQUAL_UINT(0u, fakes[0].submits);
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x01, "wifi.ssid", false));
+  assertSent(&o, 1u);
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "wifi.ssid", true));
+  assertSent(&o, 2u);
+}
+
+void testNotReadyIsCheckedFirst(void) {
+  ApiserviceEndpoint *endpoint = flaggedReadyEndpoint();
+  Originator o;
+  fakes[0].ready = false;
+  TEST_ASSERT_EQUAL(ENOTCONN, submitPath(endpoint, &o, 0x02, "wifi.ssid", false));
+  TEST_ASSERT_EQUAL_UINT(0u, o.completion.calls);
+}
+
+void testEndpointWithoutTheOpHasNoProtectedNamespaces(void) {
+  ApiserviceEndpoint *endpoint = singleReadyEndpoint();
+  fakes[0].completeInSubmit = true;
+  Originator o;
+  TEST_ASSERT_EQUAL(0, submitPath(endpoint, &o, 0x02, "wifi.ssid", false));
+  assertSent(&o, 1u);
+  uint8_t flags = 0xffu;
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"wifi.ssid", 9u,
+                                               &flags));
+  TEST_ASSERT_EQUAL_HEX8(0u, flags);
+}
+
+void testPathFlagsAsksForTheNamespace(void) {
+  ApiserviceEndpoint *endpoint = flaggedReadyEndpoint();
+  uint8_t flags = 0u;
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"wifi.ssid", 9u,
+                                               &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x01u, flags);
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"wifi", 4u, &flags));
+  TEST_ASSERT_EQUAL_HEX8(0x01u, flags);
+  TEST_ASSERT_TRUE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"stream.q", 8u,
+                                               &flags));
+  TEST_ASSERT_EQUAL_HEX8(0u, flags);
+  contractsKnown = false;
+  TEST_ASSERT_FALSE(apiserviceEndpointPathFlags(endpoint, (const uint8_t *)"wifi.ssid", 9u,
+                                                &flags));
+}
+
+void testDenialIsCutToTheResponseCapacity(void) {
+  ApiserviceEndpoint *endpoint = flaggedReadyEndpoint();
+  Originator o;
+  const uint8_t set[] = {0x02, 7, 4, 'w', 'i', 'f', 'i', 0x10, 1, 0};
+  originatorInit(&o, set, sizeof(set));
+  o.request.responseCapacity = 6u;
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(endpoint, &o.request, o.buffer, sizeof(set)));
+  TEST_ASSERT_EQUAL_UINT(6u, o.completion.length);
+  const uint8_t expected[] = {0x82, 7u, 0x0a, 2u, 't', 'r'};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(expected, o.buffer, sizeof(expected));
+
+  // Without room for an ERROR, the request fails, its message untouched.
+  originatorInit(&o, set, sizeof(set));
+  o.request.responseCapacity = 3u;
+  TEST_ASSERT_EQUAL(0, apiserviceSubmit(endpoint, &o.request, o.buffer, sizeof(set)));
+  TEST_ASSERT_EQUAL_UINT(1u, o.completion.calls);
+  TEST_ASSERT_EQUAL(EMSGSIZE, o.completion.status);
+  TEST_ASSERT_EQUAL_UINT(0u, o.completion.length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(set, o.buffer, sizeof(set));
 }

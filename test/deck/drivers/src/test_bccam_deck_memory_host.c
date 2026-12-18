@@ -33,6 +33,9 @@ DeckInfo *deckInfo(int index) {
   TEST_ASSERT_EQUAL_INT(0, index);
   return installed_deck;
 }
+const DeckInfo *deckFindPeriphUser(const DeckInfo *self, uint32_t periph) {
+  (void)self; (void)periph; return NULL;
+}
 void memoryRegisterHandler(const MemoryHandlerDef_t *handler) { (void)handler; }
 bool deckctrl_gpio_set_direction(DeckInfo *info, DeckCtrlGPIOPin pin,
                                  uint32_t direction) {

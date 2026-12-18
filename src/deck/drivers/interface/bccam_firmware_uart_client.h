@@ -25,7 +25,9 @@ typedef struct {
   int32_t last_error;
   uint8_t apiservice_tx_credit;
   uint8_t apiservice_rx_slots;
-  uint8_t apiservice_schema_module_count;
+  uint8_t apiservice_contract_count;
+  uint8_t apiservice_contracts_declared;
+  bccam_uart_apiservice_refusal_t apiservice_refusal;
   uint8_t advertised_service_count;
   bool apiservice_probe_done;
 } bccam_firmware_uart_client_observation_t;
@@ -68,8 +70,8 @@ bool bccam_firmware_uart_client_apiservice_descriptor(
   const bccam_firmware_uart_client_t *client,
   bccam_uart_service_descriptor_t *descriptor);
 
-const bccam_uart_apiservice_schema_module_t *
-bccam_firmware_uart_client_apiservice_schema_module(
+const bccam_uart_apiservice_contract_t *
+bccam_firmware_uart_client_apiservice_contract(
   const bccam_firmware_uart_client_t *client,
   uint8_t index);
 
