@@ -175,7 +175,7 @@ announces, which may be wider: a device that only supports 20 MHz joins a
 | Value | Name | Meaning |
 |---|---|---|
 | 0 | none | No failure since `connect`, or since the device last joined |
-| 1 | not_found | Station: no AP with `ssid` was found |
+| 1 | not_found | Station: no AP with `ssid` was found that takes the credentials. This includes a secured network joined without a password, and an open network joined with one |
 | 2 | auth | Station: authentication failed during a join, usually a wrong password |
 | 3 | ap_start | AP: the AP could not start |
 | 4 | other | Any other failure |
