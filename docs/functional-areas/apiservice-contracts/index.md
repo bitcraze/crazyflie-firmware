@@ -3,9 +3,6 @@ title: API Service contracts
 page_id: apiservice_contracts_index
 ---
 
-> **Status: Draft.** These contracts are in development. They stay at version
-> 0.1, without bumps, until they are frozen as 1.0.
-
 A *contract* is a versioned set of paths of the
 `bitcraze.api` service. It says which paths exist, their types, what they mean
 and how they behave. An endpoint lists the contracts it implements in its
@@ -26,8 +23,8 @@ device documents how it implements them.
 
 | Contract | Version | Trusted-write | Scope |
 |---|---|---|---|
-| [`bitcraze.wifi`](wifi.md) | 0.1 | yes | The WiFi link: station and access point, scan, link state |
-| [`bitcraze.network`](network.md) | 0.1 | yes | The device on the network: hostname, IPv4 |
+| [`bitcraze.wifi`](wifi.md) | 1.0 | yes | The WiFi link: station and access point, scan, link state |
+| [`bitcraze.network`](network.md) | 1.0 | yes | The device on the network: hostname, IPv4 |
 | [`bitcraze.storage`](../apiservice-storage.md) | 0.2 | no | API storage on the `cf:stm32` endpoint |
 
 ## Versions
@@ -45,8 +42,9 @@ that clients must already tolerate, new optional behaviour. Anything else
 major bump. A major of 0 is a contract in development: any change can break
 it, so each minor only matches itself.
 
-This is the version rule of the `bitcraze.api` protocol specification
-(`apiservice.md`), repeated here.
+This is the version rule of the `bitcraze.api` protocol specification,
+`docs/protocol/common/apiservice.md` in the camera-deck-firmware repository,
+repeated here.
 
 ## Namespaces and paths
 

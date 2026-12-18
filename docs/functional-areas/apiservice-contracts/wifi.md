@@ -3,8 +3,8 @@ title: bitcraze.wifi contract
 page_id: apiservice_contract_wifi
 ---
 
-> **Status: Draft, version 0.1.** Paths and values may still change. See
-> [API Service contracts](index.md) for the conventions and the version rule.
+> **Status: Stable, version 1.0.** See [API Service contracts](index.md) for
+> the conventions and the version rule.
 
 `bitcraze.wifi` is the WiFi link of a device: as a station that joins a
 network, or as an access point (AP) that other devices join. It covers the
@@ -15,7 +15,7 @@ device with WiFi also implements.
 | | |
 |---|---|
 | Contract ID | `bitcraze.wifi` |
-| Version | 0.1 |
+| Version | 1.0 |
 | Trusted-write | Yes: `SET` and `CMD` only over USB, see [Trusted-write](index.md#trusted-write) |
 
 Paths below are relative to the namespace the endpoint mounts the contract
@@ -244,7 +244,7 @@ At most 45 bytes. A client must accept, and ignore, bytes after
 device uses: the ones it scans, the ones it joins an AP on, and the ones its
 AP may use. It is one of the codes below: two uppercase letters, ISO 3166-1
 alpha-2 except `EU` and `WW`. Any other value, lowercase included, answers
-`invalid_value`. A device that implements `bitcraze.wifi` 0.1 accepts every
+`invalid_value`. A device that implements `bitcraze.wifi` 1.0 accepts every
 code of the list.
 
 `WW`, the default, stands for the whole world: the channels allowed
@@ -307,7 +307,7 @@ know shows it as it is.
 
 ## Message size
 
-An endpoint that implements `bitcraze.wifi` 0.1 at a namespace of n bytes
+An endpoint that implements `bitcraze.wifi` 1.0 at a namespace of n bytes
 needs a `max_request` of at least 77 + n bytes, and a `max_response` of at
 least 49 bytes, or 17 + n bytes when n is above 32, see
 [Message size](index.md#message-size):
