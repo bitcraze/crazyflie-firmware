@@ -27,8 +27,9 @@ Firmware code registers a `ConsoleSource` with `consoleSourceRegister()` before
 startup completes. The `ConsoleSource` and its unchanged path must remain valid
 for the firmware lifetime. Once registered, the node pointer is the handle for
 `consoleSourceIsEnabled()` and `consoleSourceSend()`. Console closes
-registration with `consoleSourceFreeze()`. The catalog then stays fixed until
-reboot, even if a source becomes temporarily unavailable.
+registration with `consoleSourceFreeze()` after the self-test, whether or not it
+passed. The catalog then stays fixed until reboot, even if a source becomes
+temporarily unavailable.
 
 Clients use channel 3 to map IDs to paths, channel 2 to enable sources, and
 channel 1 to receive their output. A valid catalog or control request before
