@@ -40,8 +40,8 @@ IPv6 only.
 | `ipv4.state` | GET NOTIFY | `u8` | - | 0 down, 1 configuring, 2 up |
 | `ipv4.address` | GET | `bytes` 4 | - | Address in use. 0.0.0.0 unless `ipv4.state` is up. |
 | `ipv4.prefix_len` | GET | `u8` | - | Prefix length in use. 0 unless `ipv4.state` is up. |
-| `ipv4.gateway` | GET | `bytes` 4 | - | Gateway in use |
-| `ipv4.dns` | GET | `bytes` 4 | - | DNS server in use. In auto mode, the first one of the lease. |
+| `ipv4.gateway` | GET | `bytes` 4 | - | Gateway in use. 0.0.0.0 for none, and unless `ipv4.state` is up. |
+| `ipv4.dns` | GET | `bytes` 4 | - | DNS server in use. In auto mode, the first one of the lease. 0.0.0.0 for none, and unless `ipv4.state` is up. |
 
 All settings are staged: a `SET` stores them and checks each value alone, and
 the link's start command, `connect` of `bitcraze.wifi` for WiFi, applies them

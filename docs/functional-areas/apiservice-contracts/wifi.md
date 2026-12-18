@@ -49,14 +49,14 @@ and so is `bitcraze.network`.
 |---|---|---|---|---|
 | `mode` | GET SET | `u8` | 0, station | Link mode: 0 station, 1 access point |
 | `ssid` | GET SET | `bytes` 0 to 32 | - | Station: network to join. AP: name of the device's network. |
-| `password` | SET | `string` 0 or 8 to 63 | - | Station: passphrase of the network to join. AP: WPA2 passphrase of the device's network. Write-only. Empty for an open network. |
+| `password` | SET | `string` 0 or 8 to 63 | - | Station: passphrase of the network to join. AP: WPA2 passphrase of the device's network. Write-only. Empty for an open network. Printable ASCII only, 0x20 to 0x7e. |
 | `ap_channel` | GET SET | `u8` | 6 | AP: channel, 1 to 13, one of the channels of `country` |
 | `country` | GET SET | `string` 2 | `WW` | Country the device is used in: the channels it may use, see [Countries](#countries) |
 | `connect` | CMD | none → OK | - | Apply the settings and bring the link and the network up |
 | `disconnect` | CMD | none → OK | - | Take the link and the network down, radio idle |
 | `state` | GET NOTIFY | `u8` | - | Link state, see [State](#state) |
 | `fail_reason` | GET NOTIFY | `u8` | - | Why the link last failed, see [Fail reasons](#fail-reasons) |
-| `rssi` | GET | `i8` | - | Station: signal of the AP, in dBm. 0 when not connected. |
+| `rssi` | GET | `i8` | - | Signal of the AP joined, in dBm, see [Signal](#signal). 0 when not available. |
 | `channel` | GET | `u8` | - | Channel in use. 0 when not connected. For a 40 MHz channel, its primary 20 MHz channel. |
 | `channel_width` | GET | `u8` | - | Width of the channel in use, in MHz: 20 or 40. 0 when not connected, or not known. |
 | `center_freq` | GET | `u16` | - | Centre frequency of the whole channel in use, in MHz. 0 when not connected, or not known. |
@@ -74,7 +74,8 @@ staged: a `SET` stores them, and `connect` applies them. `scan` also applies
 is never returned: `GET` on it answers `operation_not_supported`.
 
 One `ssid` and `password` serve both modes, and `mode` decides how they are
-used. `password` is a passphrase: a raw 64-hex-digit PSK is not supported.
+used. `password` is a WPA passphrase: 8 to 63 printable ASCII characters,
+0x20 to 0x7e, as WPA2 defines it. A raw 64-hex-digit PSK is not supported.
 
 ## connect
 
@@ -163,6 +164,19 @@ a client that depends on them reads them again from time to time. `rssi`
 changes all the time and is not sent with `NOTIFY` either: a client that
 shows the signal reads it, about once a second.
 
+### Signal
+
+`rssi` is the signal of the AP joined, in dBm, as well as the device can
+measure it. 0 means that no value is available, and a client shows it as
+such, not as 0 dBm. `rssi` is 0:
+
+- in AP mode, always,
+- in station mode, when the device is not joined to an AP, or when it cannot
+  give a value now.
+
+A device may also always answer 0 in station mode, if it cannot measure the
+signal.
+
 The channel in use covers `center_freq` ± `channel_width` / 2. For example
 channel 6 is centred on 2437 MHz when it is 20 MHz wide, and on 2427 or
 2447 MHz when it is 40 MHz wide. This is the channel that the device uses for
@@ -222,8 +236,7 @@ center_freq:u16   MHz, centre of the whole channel, 0 unknown
 ```
 
 At most 45 bytes. A client must accept, and ignore, bytes after
-`center_freq`: a later minor version may add fields. A device made before
-`channel_width` was added stops after `bssid`.
+`center_freq`: a later minor version may add fields.
 
 ## Countries
 
@@ -310,7 +323,7 @@ least 49 bytes, or 17 + n bytes when n is above 32, see
 
 | Error | Cause |
 |---|---|
-| `invalid_value` | `SET` of a value outside its range: an SSID longer than 32 bytes, a password of 1 to 7 or more than 63 bytes, a channel outside 1 to 13, an unknown `mode`, a `country` not in [Countries](#countries). `scan_result` with an index not below `scan_count`. |
+| `invalid_value` | `SET` of a value outside its range: an SSID longer than 32 bytes, a password of 1 to 7 or more than 63 bytes, or with a character outside 0x20 to 0x7e, a channel outside 1 to 13, an unknown `mode`, a `country` not in [Countries](#countries). `scan_result` with an index not below `scan_count`. |
 | `command_rejected` | `connect` with settings that cannot be applied, see [connect](#connect). `scan` while `state` is not 0 (idle), in either mode. `scan_result` without a done scan. |
 | `busy` | `connect` before the radio is ready after boot. `scan` while a scan runs or the radio cannot scan now. |
 | `operation_not_supported` | `GET password`. `SET` on a status path. |
