@@ -977,11 +977,30 @@ void testProbeReadsEveryContractBeforeReady(void) {
     &runtime, (const uint8_t *)"stream", 6, &flags));
   TEST_ASSERT_EQUAL_HEX8(0x00, flags);
 
+  /* A contract is found by its ID, not by its namespace or a prefix. */
+  bccam_uart_apiservice_contract_t found;
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_find_contract(
+    &runtime, (const uint8_t *)"bitcraze.camera", 15, &found));
+  TEST_ASSERT_EQUAL_STRING("camera", found.namespace);
+  TEST_ASSERT_EQUAL_UINT8(1, found.major);
+  TEST_ASSERT_EQUAL_UINT8(2, found.minor);
+  TEST_ASSERT_EQUAL_HEX8(0x00, found.flags);
+  TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_find_contract(
+    &runtime, (const uint8_t *)"bitcraze.wifi", 13, &found));
+  TEST_ASSERT_EQUAL_STRING("wifi", found.namespace);
+  TEST_ASSERT_EQUAL_HEX8(0x01, found.flags);
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_find_contract(
+    &runtime, (const uint8_t *)"camera", 6, &found));
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_find_contract(
+    &runtime, (const uint8_t *)"bitcraze.wif", 12, &found));
+
   /* A new session forgets the map until it is read again. */
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_runtime_on_firmware_boot(&runtime));
   TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_namespace_flags(
     &runtime, (const uint8_t *)"wifi", 4, &flags));
+  TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_find_contract(
+    &runtime, (const uint8_t *)"bitcraze.wifi", 13, &found));
   TEST_ASSERT_EQUAL_UINT8(0, bccam_uart_runtime_apiservice_contract_count(&runtime));
 }
 

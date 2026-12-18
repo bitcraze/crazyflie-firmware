@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <stddef.h>
+#include <string.h>
 
 #include "FreeRTOS.h"
 #include "autoconf.h"
@@ -58,11 +59,14 @@ static int submit(const ApiserviceEndpoint *endpoint, ApiserviceRequest *request
                   const uint8_t *message, size_t length);
 static bool namespace_flags(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
                             size_t length, uint8_t *flags);
+static bool find_contract(const ApiserviceEndpoint *endpoint, const uint8_t *id,
+                          size_t length, ApiserviceContract *contract);
 
 static const ApiserviceEndpointOps ops = {
   .isReady = is_ready,
   .submit = submit,
   .namespaceFlags = namespace_flags,
+  .findContract = find_contract,
 };
 
 static ApiserviceEndpoint endpoint = {
@@ -147,6 +151,23 @@ static bool namespace_flags(const ApiserviceEndpoint *ep, const uint8_t *ns,
                             size_t length, uint8_t *flags) {
   (void)ep;
   return syslink2_apiservice_namespace_flags(ns, length, flags);
+}
+
+/** From the contracts the runtime's probe read; not found while not ready. */
+static bool find_contract(const ApiserviceEndpoint *ep, const uint8_t *id,
+                          size_t length, ApiserviceContract *contract) {
+  (void)ep;
+  bccam_uart_apiservice_contract_t found;
+  if (!syslink2_apiservice_find_contract(id, length, &found) ||
+      found.namespace_len > sizeof(contract->ns)) {
+    return false;
+  }
+  memcpy(contract->ns, found.namespace, found.namespace_len);
+  contract->nsLength = found.namespace_len;
+  contract->major = found.major;
+  contract->minor = found.minor;
+  contract->flags = found.flags;
+  return true;
 }
 
 static int submit(const ApiserviceEndpoint *ep, ApiserviceRequest *request,

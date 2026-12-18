@@ -113,6 +113,11 @@ bool syslink2_apiservice_namespace_flags(const uint8_t *ns, size_t length,
   return syslink2_apiservice_channel_namespace_flags(ns, length, flags);
 }
 
+bool syslink2_apiservice_find_contract(const uint8_t *id, size_t length,
+                                       bccam_uart_apiservice_contract_t *contract) {
+  return syslink2_apiservice_channel_find_contract(id, length, contract);
+}
+
 void syslink2_apiservice_step(uint32_t now_ticks) {
   if (!initialized) {
     return;
