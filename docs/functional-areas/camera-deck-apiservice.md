@@ -13,7 +13,7 @@ differ, the protocol document is the authority.
 
 ## Scope
 
-In scope, matching `bitcraze.api` version 0.0 on the deck:
+In scope, for `bitcraze.api` version 1.0 on the deck:
 
 - the requests `GET`, `SET` and `CMD`, where a `CMD` has zero or one
   argument value,
@@ -1697,8 +1697,6 @@ Severity rates the effect on the user after mitigation:
 - Host test of `syslink2_apiservice_request_queue`: it uses a static FreeRTOS
   queue. The existing code removes FreeRTOS with `UNIT_TEST`. How the queue
   is tested on the host is not stated.
-- Version: the scope says `bitcraze.api` version 0.0, the protocol talks
-  about v1 error codes and types.
 - Build integration of the new files is not mentioned.
 - syslink2_apiservice includes bccam_uart_runtime - it should be independent of this
 
@@ -1738,11 +1736,9 @@ open.
   that, ready stayed true for the whole reset, about 2 s, because the runtime
   session was only reset when the deck had booted again. Ready is published
   again only after a new session.
-- Version: `BCCAM_UART_APISERVICE_CONTRACT_MAJOR` is changed from 1 to 0, so the
-  Crazyflie binds `bitcraze.api` 0.x as the deck advertises it. The host
-  tests now use the constant for a compatible major and the constant + 1 for
-  an incompatible one. Question: when the protocol reaches 1.0, which side
-  changes first?
+- Version: `BCCAM_UART_APISERVICE_CONTRACT_MAJOR` is 1: the Crazyflie binds
+  `bitcraze.api` 1.x. The host tests use the constant for a compatible major
+  and the constant + 1 for an incompatible one.
 - Timeout: `SYSLINK2_APISERVICE_TIMEOUT_MS` is 1000 ms, defined in
   `syslink2_apiservice_request_handling.h`.
 - API Service task: name `bcCamApis`, stack `configMINIMAL_STACK_SIZE * 2`,

@@ -3,8 +3,8 @@ title: bitcraze.network contract
 page_id: apiservice_contract_network
 ---
 
-> **Status: Draft, version 0.1.** Paths and values may still change. See
-> [API Service contracts](index.md) for the conventions and the version rule.
+> **Status: Stable, version 1.0.** See [API Service contracts](index.md) for
+> the conventions and the version rule.
 
 `bitcraze.network` is the device on an IP network: its name and its IPv4
 configuration. It does not depend on the link that carries the network. The
@@ -15,13 +15,13 @@ video stream, are not part of it.
 | | |
 |---|---|
 | Contract ID | `bitcraze.network` |
-| Version | 0.1 |
+| Version | 1.0 |
 | Trusted-write | Yes: `SET` and `CMD` only over USB, see [Trusted-write](index.md#trusted-write) |
 
 Paths below are relative to the namespace the endpoint mounts the contract
 at, see [Namespaces and paths](index.md#namespaces-and-paths).
 
-IPv6 is not part of 0.1. It is planned as `ipv6.*` paths in a later minor
+IPv6 is not part of 1.0. It is planned as `ipv6.*` paths in a later minor
 version, next to `ipv4.*`. IPv4 can be disabled so that a device can then run
 IPv6 only.
 
@@ -40,8 +40,8 @@ IPv6 only.
 | `ipv4.state` | GET NOTIFY | `u8` | - | 0 down, 1 configuring, 2 up |
 | `ipv4.address` | GET | `bytes` 4 | - | Address in use. 0.0.0.0 unless `ipv4.state` is up. |
 | `ipv4.prefix_len` | GET | `u8` | - | Prefix length in use. 0 unless `ipv4.state` is up. |
-| `ipv4.gateway` | GET | `bytes` 4 | - | Gateway in use |
-| `ipv4.dns` | GET | `bytes` 4 | - | DNS server in use. In auto mode, the first one of the lease. |
+| `ipv4.gateway` | GET | `bytes` 4 | - | Gateway in use. 0.0.0.0 for none, and unless `ipv4.state` is up. |
+| `ipv4.dns` | GET | `bytes` 4 | - | DNS server in use. In auto mode, the first one of the lease. 0.0.0.0 for none, and unless `ipv4.state` is up. |
 
 All settings are staged: a `SET` stores them and checks each value alone, and
 the link's start command, `connect` of `bitcraze.wifi` for WiFi, applies them
@@ -155,7 +155,7 @@ together:
 
 ## Message size
 
-An endpoint that implements `bitcraze.network` 0.1 at a namespace of n bytes
+An endpoint that implements `bitcraze.network` 1.0 at a namespace of n bytes
 needs a `max_request` of at least 77 + n bytes, and a `max_response` of at
 least 67 bytes, or 16 + n bytes when n is above 51, see
 [Message size](index.md#message-size):
