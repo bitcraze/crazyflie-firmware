@@ -67,5 +67,13 @@ bool syslink2_apiservice_is_ready(void);
 bool syslink2_apiservice_namespace_flags(const uint8_t *ns, size_t length,
                                          uint8_t *flags);
 
+/**
+ * The deck's contract with ID id[0..length). False while the deck's
+ * contracts are not known, and when it does not declare that contract.
+ * Callable from any task.
+ */
+bool syslink2_apiservice_find_contract(const uint8_t *id, size_t length,
+                                       bccam_uart_apiservice_contract_t *contract);
+
 /** One step. Called only from the API Service task, and from host tests. */
 void syslink2_apiservice_step(uint32_t now_ticks);

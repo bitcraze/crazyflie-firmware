@@ -26,6 +26,13 @@ bool syslink2_apiservice_channel_runtime_ready(void);
 bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t length,
                                                  uint8_t *flags);
 
+/**
+ * Pass on bccam_uart_runtime_apiservice_find_contract(). Callable from any
+ * task.
+ */
+bool syslink2_apiservice_channel_find_contract(const uint8_t *id, size_t length,
+                                               bccam_uart_apiservice_contract_t *contract);
+
 /** Grant the first receive credit. */
 void syslink2_apiservice_channel_open(void);
 

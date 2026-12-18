@@ -208,6 +208,17 @@ bool apiserviceEndpointPathFlags(const ApiserviceEndpoint *endpoint,
   return endpoint->ops->namespaceFlags(endpoint, path, nsLength, flags);
 }
 
+bool apiserviceEndpointFindContract(const ApiserviceEndpoint *endpoint,
+                                    const uint8_t *id, size_t length,
+                                    ApiserviceContract *contract)
+{
+  if (endpoint->ops->findContract == NULL || length == 0u ||
+      length > APISERVICE_CONTRACT_ID_MAX_LENGTH) {
+    return false;
+  }
+  return endpoint->ops->findContract(endpoint, id, length, contract);
+}
+
 /** Bytes before the detail of an ERROR: kind, request_id, code, detail_len. */
 #define ERROR_HEADER 4u
 

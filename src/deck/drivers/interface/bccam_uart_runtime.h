@@ -24,11 +24,18 @@ typedef bool (*bccam_uart_runtime_send_t)(void *context,
  */
 #define BCCAM_UART_APISERVICE_MAX_CONTRACTS 8u
 #define BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN 24u
+/**
+ * A longer contract ID is not refused: the contract is kept without its ID,
+ * so it cannot be found by ID.
+ */
+#define BCCAM_UART_APISERVICE_CONTRACT_ID_MAX_LEN 24u
 
-/** What the probe keeps of a contract: its namespace, version and flags. */
+/** What the probe keeps of a contract: its namespace, ID, version and flags. */
 typedef struct {
   char namespace[BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 1u];  ///< NUL-terminated.
   uint8_t namespace_len;
+  char id[BCCAM_UART_APISERVICE_CONTRACT_ID_MAX_LEN + 1u];  ///< NUL-terminated.
+  uint8_t id_len;             ///< 0 when the ID was too long to keep.
   uint8_t major;
   uint8_t minor;
   uint8_t flags;              ///< APISERVICE_CONTRACT_* bits as sent.
@@ -351,6 +358,15 @@ uint8_t bccam_uart_runtime_apiservice_contracts_declared(
 bool bccam_uart_runtime_apiservice_namespace_flags(bccam_uart_runtime_t *runtime,
                                                    const uint8_t *ns, size_t length,
                                                    uint8_t *flags);
+
+/**
+ * The contract with ID id[0..length), copied to *contract. Callable from any
+ * task: false while the API Service is not ready, as the contracts are then
+ * not known, and when the deck does not declare that contract.
+ */
+bool bccam_uart_runtime_apiservice_find_contract(bccam_uart_runtime_t *runtime,
+                                                 const uint8_t *id, size_t length,
+                                                 bccam_uart_apiservice_contract_t *contract);
 
 uint16_t bccam_uart_runtime_get_apiservice_malformed_count(
   const bccam_uart_runtime_t *runtime);

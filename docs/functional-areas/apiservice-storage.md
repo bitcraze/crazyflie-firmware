@@ -11,12 +11,13 @@ comes up, after every boot, without a client connected.
 
 The store is served by the Crazyflie's own [API Service](crtp/crtp_apiservice.md)
 endpoint, `cf:stm32`, under the `bitcraze.storage` contract, version
-0.2, mounted at the namespace `storage`. A client reaches it like any other
+0.3, mounted at the namespace `storage`. A client reaches it like any other
 endpoint, through the CRTP port 10 tunnel.
 
 This version has some limits:
 
-- A script targets one endpoint, by its path. Contract targets are refused.
+- A script targets one endpoint, by its path, or one contract, by its ID and
+  version, see [script_id](#script_id).
 - Only writing a step under a trusted-write contract needs a trusted link
   (USB), see [Trusted links](#trusted-links). Over any link, a client can
   read, delete and run scripts, and write scripts whose steps are all
@@ -46,7 +47,7 @@ ready, and takes requests and returns responses of up to 256 bytes. It serves:
   answers `invalid_value`. With API storage, index 0:
 
   ```text
-  07 "storage" 10 "bitcraze.storage" 00 02 00
+  07 "storage" 10 "bitcraze.storage" 00 03 00
   ```
 
   `bitcraze.storage` is not trusted-write (`flags` 0), so camera settings
@@ -75,7 +76,8 @@ only USB is trusted, and the Camera Deck's `bitcraze.wifi` is trusted-write.
 
 - `storage.write` and `storage.write_chunk` check each step against the
   contract the target mounts at the step's namespace, the path up to its
-  first `.`. When the request did not come over a trusted link and a step is
+  first `.`. Every step of a contract target is under that contract. When
+  the request did not come over a trusted link and a step is
   under a trusted-write contract, the whole request answers
   `access_denied` (`0x0a`) and nothing is stored. A refused chunk ends its
   write session, as any refused chunk does.
@@ -105,13 +107,19 @@ Endpoint target:  [0x00, path_len, path, name_len, name]
 Contract target:  [0x01, id_len, contract_id, major, minor, name_len, name]
 ```
 
-Contract targets are refused in this version. Their layout is reserved as shown, so
-that clients can already list such scripts when a later firmware stores them.
-
 - `path` is the endpoint path, 1 to 27 printable ASCII bytes (0x20 to 0x7e),
   such as `deck:bcCam`. The endpoint must be online when a script with
   steps is written; a delete does not need it, see
   [storage.write](#storagewrite).
+- `contract_id` is the contract's ID, 1 to 24 printable ASCII bytes, such as
+  `bcCam.camera`, and `major`, `minor` its version, one byte each. An
+  endpoint serves the script when it declares that contract at the same
+  major version and at least that minor version: a script for
+  `bcCam.camera 1.0` goes to a deck with `bcCam.camera 1.2`, not to one with
+  `bcCam.camera 2.0`. Of several such endpoints, the first by catalog ID is
+  the target. The steps' paths are relative to the contract: at run time,
+  the namespace the endpoint mounts the contract at and a `.` go before each
+  path, see [Steps](#steps). A contract target never reaches `cf:stm32`.
 - `name` is 0 to 40 bytes of `[a-z0-9_.]`. The empty name is the endpoint's
   default script. A client that stores a single setting may name its one-step
   script with the setting's path, such as `camera.exposure`; a path outside
@@ -128,6 +136,16 @@ Script `my_settings` of `deck:bcCam`:
 ```text
 00 0a 64 65 63 6b 3a 62 63 43 61 6d 0b 6d 79 5f 73 65 74 74 69 6e 67 73
 ```
+
+Default script of `bcCam.camera 1.0`:
+
+```text
+01 0c 62 63 43 61 6d 2e 63 61 6d 65 72 61 01 00 00
+```
+
+A script for a contract keeps working when the deck moves to another
+endpoint path, or when another deck serves the same contract. A script for an
+endpoint can also hold steps of several contracts of that endpoint.
 
 ### Steps
 
@@ -163,7 +181,17 @@ Step `SET camera.exposure = u32 10000` (10 ms, in microseconds):
 
 At run time the store copies the step's request, puts 0 in its `request_id`
 byte and submits it to the endpoint through the router, like any originator.
-The router puts its own ID there.
+The router puts its own ID there. For a contract target, the copy has the
+namespace and a `.` before its path, and `path_len` counts them: the step
+`SET auto_exposure = false` of a `bcCam.camera` script goes to the Camera
+Deck as `SET camera.auto_exposure = false`. `storage.read` returns the steps
+as written, without the namespace.
+
+Step `SET auto_exposure = false`, for a `bcCam.camera` script:
+
+```text
+13 02 00 0d "auto_exposure" 01 01 00
+```
 
 A script's `crc` and `size` are the CRC-32 (IEEE, as `zlib.crc32` and the
 [console catalog](crtp/crtp_console.md)) and the length of its steps **as
@@ -188,7 +216,8 @@ record: [step, endpoint_id, status, api_error]
 
 - `step` is the step index, from 0.
 - `endpoint_id` is the endpoint's catalog ID, or `0xff` when no endpoint has
-  the script's path.
+  the script's path, or for a contract target when no endpoint serves its
+  contract now.
 - `status` is 0 when the step was answered, otherwise a
   [firmware error number](crtp/crtp_error_numbers.md): `ENOTCONN` (128) when
   the endpoint is not ready, `ENOENT` (2) when it does not exist, `ETIMEDOUT`
@@ -266,7 +295,9 @@ deletes the script, and answers `OK` also when there was none. The new
 script has no results until it runs.
 
 A script with steps can only be written while its target is online: the
-endpoint is in the catalog and ready, as `GET_STATUS` reports it. Otherwise
+endpoint is in the catalog and ready, as `GET_STATUS` reports it. A contract
+target is online when a ready endpoint serves its contract at a matching
+version, see [script_id](#script_id). Otherwise
 the write answers `command_rejected` (`target not online`) and changes
 nothing. Settings such as the Camera Deck's Wi-Fi therefore cannot be
 changed for a deck that is not there. A malformed write still answers
@@ -282,7 +313,7 @@ running scripts do not need the target online either.
 
 Each step's request, its bytes after `len`, must also fit the target
 endpoint's own `max_request`, as `GET_STATUS` reports it: the Camera Deck
-takes 85 bytes. A larger step could never be sent, so the write answers
+takes 85 bytes. For a contract target, the namespace and its `.` count too. A larger step could never be sent, so the write answers
 `invalid_value` (`step too large for target`) and changes nothing.
 
 The script must have at most `storage.max_steps` steps, otherwise the write
@@ -343,8 +374,8 @@ steps, secret values in clear, and answers its session token. The token is
 never 0, and changes at every begin. The checks run in this order, and the
 first failure answers:
 
-1. a malformed script_id or argument, a contract target, or a script for
-   `cf:stm32`: `invalid_value`;
+1. a malformed script_id or argument, or a script for `cf:stm32`:
+   `invalid_value`;
 2. a `size` of 0: `invalid_value` (`no steps`); deletes use
    `storage.write`;
 3. a `size` over `storage.max_script`: `invalid_value` (`script too large`);
@@ -403,9 +434,9 @@ when the script never ran or is unknown.
 
 | Error | Cause |
 |---|---|
-| `invalid_value` | Malformed script_id, steps or argument, a path that is not printable ASCII, a contract target (`contract targets are not supported yet`), a script for `cf:stm32` itself, steps larger than `storage.max_script` (`script too large`), more steps than `storage.max_steps` (`too many steps`), a step larger than the target's `max_request` (`step too large for target`), or a chunk or commit that does not match its session, see [Write sessions](#write-sessions). |
+| `invalid_value` | Malformed script_id, steps or argument, a path or contract ID that is not printable ASCII, a script for `cf:stm32` itself, steps larger than `storage.max_script` (`script too large`), more steps than `storage.max_steps` (`too many steps`), a step larger than the target's `max_request` (`step too large for target`), or a chunk or commit that does not match its session, see [Write sessions](#write-sessions). |
 | `unsupported_value_type` | Wrong argument type, such as a `u8` where `bytes` is expected. |
-| `command_rejected` | `target not online`: a write with steps, a `storage.write_begin` or a `storage.write_commit` while the target endpoint is absent or not ready (a delete is accepted). `storage full`: no script slot left, or the script does not fit the budget. `not enough room in persistent storage`: the budget has room, but the persistent storage, shared with the parameters and the Lighthouse system, has not. `no write session`: the session token is not the open session's. `script too large for one read`: a `storage.read` without `first` of a script that needs pages. |
+| `command_rejected` | `target not online`: a write with steps, a `storage.write_begin` or a `storage.write_commit` while the target endpoint is absent or not ready, or no ready endpoint serves the target contract at a matching version (a delete is accepted). `storage full`: no script slot left, or the script does not fit the budget. `not enough room in persistent storage`: the budget has room, but the persistent storage, shared with the parameters and the Lighthouse system, has not. `no write session`: the session token is not the open session's. `script too large for one read`: a `storage.read` without `first` of a script that needs pages. |
 | `access_denied` | A `storage.write` or `storage.write_chunk` with a step under a trusted-write contract of the target, from a link that is not trusted, see [Trusted links](#trusted-links). |
 | `busy` | A write session is open: another `storage.write_begin`, or a `storage.write` or delete of the script it writes. Send the same request again once the session has ended. |
 | `internal_error` | The persistent storage failed to write, or to read a script back. A failed write keeps the old script, except a commit that fails after removing it, see [storage.write_commit](#storagewrite_commit). |
@@ -426,6 +457,8 @@ this contract version.
 | Limit | Value | Kind |
 |---|---|---|
 | Target path length | 1 to 27 bytes | configuration and validation |
+| Target contract ID length | 1 to 24 bytes | configuration and validation |
+| Namespace of a contract target | 1 to 24 bytes, as the endpoint mounts it | configuration and validation |
 | Script name length | 0 to 40 bytes of `[a-z0-9_.]` | configuration and validation |
 | Steps size of one script | `storage.max_script`, 1024 bytes by default | configuration and validation |
 | Steps of one script | `storage.max_steps`, 40 by default | configuration and validation |
@@ -443,11 +476,12 @@ A `storage.write` must also fit the message, see
 At boot, a firmware checks each stored script against its own per-script
 limits and deletes the ones that break them (see
 [Storage layout](#storage-layout)): a script that does not parse, a target
-path or a name longer than it takes, steps larger than its
+path, a contract ID or a name longer than it takes, steps larger than its
 `storage.max_script`, more steps than its `storage.max_steps`, a script
 for `cf:stm32`, a second copy of a
 script_id, and a script in a slot beyond its number of scripts. After a
-downgrade, such a script written by a newer firmware is lost. The budget and
+downgrade, such a script written by a newer firmware is lost: a firmware
+with `bitcraze.storage` 0.2 or older deletes every contract target. The budget and
 the message size are not checked at boot: scripts that take more than the
 budget are kept, see [Budget](#budget).
 
@@ -455,13 +489,19 @@ budget are kept, see [Budget](#budget).
 
 The store checks every endpoint's readiness every
 `APISERVICE_STORAGE_POLL_MS`. When an endpoint goes from not ready to ready,
-including the first check after boot, it runs that endpoint's scripts. The
-order is:
+including the first check after boot, it runs that endpoint's scripts: the
+scripts for its path, then the scripts for the contracts it serves at a
+matching version. The order is:
 
-1. for one endpoint, the default script first, then the named scripts in byte
-   order of their names;
-2. across endpoints (`storage.list` and running every script), by endpoint
-   path in byte order, then as above.
+1. for one endpoint path, the default script first, then the named scripts in
+   byte order of their names;
+2. for one contract, by major then minor version, then as above;
+3. endpoint targets before contract targets; across endpoints and contracts
+   (`storage.list` and running every script), by endpoint path or contract ID
+   in byte order, then as above.
+
+`storage.run` of a contract target sends it to the endpoint that serves the
+contract at that moment; with none, its steps get `ENOENT`.
 
 Readiness is sampled, not followed: an endpoint that goes down and up again
 between two checks, or while the store is busy running scripts or writing,
@@ -500,6 +540,7 @@ Every run prints one line on the console, without any value:
 
 ```text
 APISTORE: deck:bcCam "my_settings": 3 steps OK
+APISTORE: bcCam.camera 1.0 "": 4 steps OK
 APISTORE: deck:bcCam "": 2 steps OK after 7 busy retries
 APISTORE: deck:bcCam "": step 1 SET camera.exposure: invalid_value, 1 skipped
 APISTORE: deck:bcCam "": step 0 SET camera.exposure: errno 128, 1 skipped

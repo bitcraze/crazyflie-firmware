@@ -182,6 +182,10 @@ static probe_answer_t parse_contract_entry(bccam_uart_runtime_t *runtime,
   memset(contract, 0, sizeof(*contract));
   memcpy(contract->namespace, &data[1], ns_len);
   contract->namespace_len = ns_len;
+  if (id_len <= BCCAM_UART_APISERVICE_CONTRACT_ID_MAX_LEN) {
+    memcpy(contract->id, &data[2u + ns_len], id_len);
+    contract->id_len = id_len;
+  }
   const uint8_t *version = &data[2u + ns_len + id_len];
   contract->major = version[0];
   contract->minor = version[1];
@@ -805,6 +809,29 @@ bool bccam_uart_runtime_apiservice_namespace_flags(bccam_uart_runtime_t *runtime
   }
   APISERVICE_MAILBOX_UNLOCK();
   return known;
+}
+
+bool bccam_uart_runtime_apiservice_find_contract(bccam_uart_runtime_t *runtime,
+                                                 const uint8_t *id, size_t length,
+                                                 bccam_uart_apiservice_contract_t *contract) {
+  if (runtime == NULL || contract == NULL || id == NULL || length == 0u) {
+    return false;
+  }
+  /* As namespace_flags: the contracts only change while not ready. */
+  bool found = false;
+  APISERVICE_MAILBOX_LOCK();
+  if (runtime->apiservice_mailbox.ready) {
+    for (uint8_t i = 0u; i < runtime->apiservice_contract_count; i++) {
+      const bccam_uart_apiservice_contract_t *candidate = &runtime->apiservice_contracts[i];
+      if (candidate->id_len == length && memcmp(candidate->id, id, length) == 0) {
+        *contract = *candidate;
+        found = true;
+        break;
+      }
+    }
+  }
+  APISERVICE_MAILBOX_UNLOCK();
+  return found;
 }
 
 void bccam_uart_runtime_grant_apiservice_rx_credit(bccam_uart_runtime_t *runtime) {

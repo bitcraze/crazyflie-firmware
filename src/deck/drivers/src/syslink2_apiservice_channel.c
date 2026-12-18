@@ -19,6 +19,11 @@ bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t lengt
   return bccam_uart_runtime_apiservice_namespace_flags(runtime, ns, length, flags);
 }
 
+bool syslink2_apiservice_channel_find_contract(const uint8_t *id, size_t length,
+                                               bccam_uart_apiservice_contract_t *contract) {
+  return bccam_uart_runtime_apiservice_find_contract(runtime, id, length, contract);
+}
+
 void syslink2_apiservice_channel_open(void) {
   bccam_uart_runtime_grant_apiservice_rx_credit(runtime);
 }

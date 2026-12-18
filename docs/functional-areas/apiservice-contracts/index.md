@@ -28,7 +28,7 @@ device documents how it implements them.
 |---|---|---|---|
 | [`bitcraze.wifi`](wifi.md) | 0.1 | yes | The WiFi link: station and access point, scan, link state |
 | [`bitcraze.network`](network.md) | 0.1 | yes | The device on the network: hostname, IPv4 |
-| [`bitcraze.storage`](../apiservice-storage.md) | 0.2 | no | API storage on the `cf:stm32` endpoint |
+| [`bitcraze.storage`](../apiservice-storage.md) | 0.3 | no | API storage on the `cf:stm32` endpoint |
 
 ## Versions
 
@@ -146,7 +146,9 @@ empty, or 0.0.0.0, which means none.
 **No persistence in the target.** A target starts with the default settings
 of the contract after every boot. Settings that must survive a reboot are
 kept by the Crazyflie in [API storage](../apiservice-storage.md) and replayed
-to the target when it comes up. A stored script must therefore only hold steps
+to the target when it comes up. A script can target the contract itself,
+such as `bcCam.camera 1.0`, rather than one endpoint: it is then replayed to
+whichever endpoint serves the contract, under the namespace it mounts it at. A stored script must therefore only hold steps
 that are safe to repeat.
 
 **Values.**
