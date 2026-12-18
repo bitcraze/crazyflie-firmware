@@ -145,6 +145,24 @@ config BOLT11_BRUSHED
         R19, R22, R33, R34 and motor override signals will be disabled (high impedance).
         Brushed motor should be connected + and - at motor connector (not S).
 
+choice ONBOARD_LED_COLOR_SCHEME
+    prompt "Color scheme of onboard LEDs"
+    default ONBOARD_LED_COLOR_SCHEME_STANDARD
+    help
+        Chooses the color scheme used by the onboard LEDs
+
+config ONBOARD_LED_COLOR_SCHEME_STANDARD
+    bool "Standard"
+    help
+        Use the standard Crazyflie LED color scheme: "system alive" LED is red
+
+config ONBOARD_LED_COLOR_SCHEME_SKYBRUSH
+    bool "Skybrush"
+    help
+        Use the Skybrush LED color scheme: "system alive" LED is green
+
+endchoice
+
 endmenu
 
 menu "IMU configuration"
