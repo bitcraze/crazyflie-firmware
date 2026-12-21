@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 // Include param_logic.h for backwards compatibility in apps
@@ -39,7 +40,19 @@ struct param_s {
   void * address;
   void (*callback)(void);
   void * (*getter)(void);
+  bool (*setter)(const void *newValue);
 };
+
+/**
+ * Validating setter, see PARAM_ADD_WITH_SETTER().
+ *
+ * Called before a new value is written to the parameter. newValue points to the
+ * requested value (same type as the parameter), or is NULL when the persistent
+ * stored value is about to be cleared (the parameter reverts to its default at
+ * next boot). Return true to accept, false to refuse: nothing is then written
+ * (or cleared).
+ */
+typedef bool (*paramSetter_t)(const void *newValue);
 
 typedef uint8_t * (*paramGetterUInt8)(void);
 typedef uint16_t * (*paramGetterUInt16)(void);
@@ -109,13 +122,17 @@ typedef float * (*paramGetterFloat)(void);
 
 /* Macros */
 
-#define PARAM_ADD_FULL(TYPE, NAME, ADDRESS, CALLBACK, DEFAULT_GETTER) \
+#define PARAM_ADD_FULL_WITH_SETTER(TYPE, NAME, ADDRESS, CALLBACK, DEFAULT_GETTER, SETTER) \
     { .type = ((TYPE) <= 0xFF) ? ((TYPE) & 0xFF) : (((TYPE) | PARAM_EXTENDED) & 0xFF), \
       .extended_type = (((TYPE) & 0xFF00) >> 8), \
       .name = #NAME, \
       .address = (void*)(ADDRESS), \
       .callback = (void (*) (void)) CALLBACK, \
-      .getter = (void *(*)(void))DEFAULT_GETTER, },
+      .getter = (void *(*)(void))DEFAULT_GETTER, \
+      .setter = SETTER, },
+
+#define PARAM_ADD_FULL(TYPE, NAME, ADDRESS, CALLBACK, DEFAULT_GETTER) \
+    PARAM_ADD_FULL_WITH_SETTER(TYPE, NAME, ADDRESS, CALLBACK, DEFAULT_GETTER, 0)
 
 // Storing (TYPE) & 0xFF instead of just (TYPE) in the first branch is a no-op,
 // but it prevents noisy spurious warnings when compiling bindings with Clang.
@@ -127,15 +144,33 @@ typedef float * (*paramGetterFloat)(void);
 #define PARAM_ADD_WITH_CALLBACK(TYPE, NAME, ADDRESS, CALLBACK) \
     PARAM_ADD_FULL(TYPE, NAME, ADDRESS, CALLBACK, 0)
 
+// The validating setter (see paramSetter_t) runs before every write from the
+// client (by id or by name), from paramSetInt()/paramSetFloat(), and before a
+// persistent clear (with newValue == NULL). If it returns false nothing is written.
+// It is not called when persistent values are loaded from storage at boot.
+// It runs in the context of the writer (usually the param task) and must not block.
+#define PARAM_ADD_WITH_SETTER(TYPE, NAME, ADDRESS, SETTER) \
+    PARAM_ADD_FULL_WITH_SETTER(TYPE, NAME, ADDRESS, 0, 0, SETTER)
+
+// Validating setter, then notification callback once the value is written.
+#define PARAM_ADD_WITH_SETTER_AND_CALLBACK(TYPE, NAME, ADDRESS, SETTER, CALLBACK) \
+    PARAM_ADD_FULL_WITH_SETTER(TYPE, NAME, ADDRESS, CALLBACK, 0, SETTER)
+
 #define PARAM_ADD_CORE(TYPE, NAME, ADDRESS) \
   PARAM_ADD(TYPE | PARAM_CORE, NAME, ADDRESS)
 
 #define PARAM_ADD_CORE_WITH_CALLBACK(TYPE, NAME, ADDRESS, CALLBACK) \
   PARAM_ADD_WITH_CALLBACK(TYPE | PARAM_CORE, NAME, ADDRESS, CALLBACK)
 
+#define PARAM_ADD_CORE_WITH_SETTER(TYPE, NAME, ADDRESS, SETTER) \
+  PARAM_ADD_WITH_SETTER(TYPE | PARAM_CORE, NAME, ADDRESS, SETTER)
+
+#define PARAM_ADD_CORE_WITH_SETTER_AND_CALLBACK(TYPE, NAME, ADDRESS, SETTER, CALLBACK) \
+  PARAM_ADD_WITH_SETTER_AND_CALLBACK(TYPE | PARAM_CORE, NAME, ADDRESS, SETTER, CALLBACK)
+
 #define PARAM_ADD_GROUP(TYPE, NAME, ADDRESS) \
   { \
-  .type = TYPE, .name = #NAME, .address = (void*)(ADDRESS), .callback = 0, .getter = 0, },
+  .type = TYPE, .name = #NAME, .address = (void*)(ADDRESS), .callback = 0, .getter = 0, .setter = 0, },
 
 #define PARAM_GROUP_STOP(NAME) \
   PARAM_ADD_GROUP(PARAM_GROUP | PARAM_STOP, stop_##NAME, 0x0) \

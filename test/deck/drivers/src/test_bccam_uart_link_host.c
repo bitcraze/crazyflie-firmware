@@ -11,7 +11,7 @@
  * 269140661b420547dbbf42b463db47d7dfc10e39. */
 static const uint8_t golden_establish_frame[] = {
   0xBC, 0xCD, 0x01, 0x00, 0x06, 0x00,
-  0x01, 0x22, 0x01, 0x01, 0x40, 0x00, 0x68, 0x4B
+  0x01, 0x22, 0x01, 0x01, 0x55, 0x00, 0xEE, 0xB7
 };
 static const uint8_t golden_get_service_count_frame[] = {
   0xBC, 0xCD, 0x01, 0x00, 0x02, 0x00, 0x03, 0x22, 0xAB, 0xF7
@@ -111,7 +111,7 @@ void testEstablishAndCatalogRequestsMatchPinnedGoldenVectors(void) {
   TEST_ASSERT_EQUAL_UINT(sizeof(golden_establish_frame), frame_len);
   TEST_ASSERT_EQUAL_MEMORY(golden_establish_frame, frame, frame_len);
 
-  accept_establishment(&link, 0x22, 64);
+  accept_establishment(&link, 0x22, BCCAM_UART_CAMERA_PROFILE_MTU);
   link.next_transaction_id = 0x22;
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_count(&link));
@@ -136,7 +136,7 @@ void testEstablishAndCatalogRequestsMatchPinnedGoldenVectors(void) {
   TEST_ASSERT_EQUAL_MEMORY(golden_get_service_descriptor_frame, frame, frame_len);
 }
 
-void testCatalogStreamsDescriptorsAndBindsOpaqueControlHandle(void) {
+void testCatalogStreamsDescriptorsAndBindsOpaqueApiserviceHandle(void) {
   bccam_uart_link_endpoint_t link;
   bccam_uart_service_descriptor_t descriptor;
 
@@ -148,13 +148,13 @@ void testCatalogStreamsDescriptorsAndBindsOpaqueControlHandle(void) {
   reply_descriptor(&link, 0, 0x31, 1, 4, "vendor.telemetry_long");
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_descriptor(&link, 1));
-  reply_descriptor(&link, 1, 0xA5, 1, 0, "bitcraze.control");
+  reply_descriptor(&link, 1, 0xA5, BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
 
   TEST_ASSERT_TRUE(bccam_uart_link_catalog_complete(&link));
-  TEST_ASSERT_TRUE(bccam_uart_link_control_binding(&link, &descriptor));
+  TEST_ASSERT_TRUE(bccam_uart_link_apiservice_binding(&link, &descriptor));
   TEST_ASSERT_EQUAL_UINT8(0xA5, descriptor.handle);
-  TEST_ASSERT_EQUAL_UINT8(16, descriptor.contract_id_len);
-  TEST_ASSERT_EQUAL_MEMORY("bitcraze.control", descriptor.contract_id, 16);
+  TEST_ASSERT_EQUAL_UINT8(3, descriptor.contract_id_len);
+  TEST_ASSERT_EQUAL_MEMORY("api", descriptor.contract_id, 3);
 }
 
 /** Verify discovery and receive credit for an opaque Console handle. */
@@ -167,7 +167,7 @@ void testCatalogBindsConsoleAndAppliesIndependentReceiveCredit(void) {
   reply_count(&link, 1);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_descriptor(&link, 0));
-  reply_descriptor(&link, 0, 0x42, 1, 0, "bitcraze.console");
+  reply_descriptor(&link, 0, 0x42, 1, 0, "console");
 
   TEST_ASSERT_TRUE(bccam_uart_link_console_binding(&link, &descriptor));
   TEST_ASSERT_EQUAL_UINT8(0x42, descriptor.handle);
@@ -194,7 +194,7 @@ void testCatalogBindsConsoleAndAppliesIndependentReceiveCredit(void) {
 }
 
 /** Verify supported services own independent pending receive slots. */
-void testControlAndConsoleCanHoldPendingFramesAtTheSameTime(void) {
+void testApiserviceAndConsoleCanHoldPendingFramesAtTheSameTime(void) {
   bccam_uart_link_endpoint_t link;
 
   establish(&link);
@@ -202,10 +202,10 @@ void testControlAndConsoleCanHoldPendingFramesAtTheSameTime(void) {
   reply_count(&link, 2);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_descriptor(&link, 0));
-  reply_descriptor(&link, 0, 7, 1, 0, "bitcraze.control");
+  reply_descriptor(&link, 0, 7, BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_descriptor(&link, 1));
-  reply_descriptor(&link, 1, 9, 1, 0, "bitcraze.console");
+  reply_descriptor(&link, 1, 9, 1, 0, "console");
 
   uint8_t version, service, payload[64];
   uint16_t payload_len;
@@ -237,7 +237,7 @@ void testControlAndConsoleCanHoldPendingFramesAtTheSameTime(void) {
   TEST_ASSERT_EQUAL_MEMORY("control", payload, 7);
 }
 
-void testExperimentalControlIsDiscoveredButNotBound(void) {
+void testIncompatibleApiserviceMajorIsDiscoveredButNotBound(void) {
   bccam_uart_link_endpoint_t link;
   bccam_uart_service_descriptor_t descriptor;
 
@@ -246,10 +246,10 @@ void testExperimentalControlIsDiscoveredButNotBound(void) {
   reply_count(&link, 1);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_descriptor(&link, 0));
-  reply_descriptor(&link, 0, 7, 0, 0, "bitcraze.control");
+  reply_descriptor(&link, 0, 7, BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, "api");
 
   TEST_ASSERT_TRUE(bccam_uart_link_catalog_complete(&link));
-  TEST_ASSERT_FALSE(bccam_uart_link_control_binding(&link, &descriptor));
+  TEST_ASSERT_FALSE(bccam_uart_link_apiservice_binding(&link, &descriptor));
 }
 
 void testOnlyOneAcknowledgedRequestCanBePendingAndEstablishPreemptsIt(void) {
@@ -279,7 +279,7 @@ void testBootNoticeClearsSessionBindingCreditsAndPendingUnits(void) {
   reply_count(&link, 1);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_descriptor(&link, 0));
-  reply_descriptor(&link, 0, 9, 1, 0, "bitcraze.control");
+  reply_descriptor(&link, 0, 9, BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
   {
     const uint8_t credit[] = { BCCAM_UART_LINK_OP_CREDIT_UPDATE, 0, 9, 1 };
     TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
@@ -295,7 +295,7 @@ void testBootNoticeClearsSessionBindingCreditsAndPendingUnits(void) {
       bccam_uart_link_receive_unit(&link, 1, 0, boot, sizeof(boot)));
   }
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_LINK_INACTIVE, link.state);
-  TEST_ASSERT_FALSE(bccam_uart_link_control_binding(&link, NULL));
+  TEST_ASSERT_FALSE(bccam_uart_link_apiservice_binding(&link, NULL));
   TEST_ASSERT_EQUAL_UINT8(0, bccam_uart_link_get_tx_credit(&link, 9));
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_take_tx_unit(&link, &version, &service, payload,
@@ -305,14 +305,14 @@ void testBootNoticeClearsSessionBindingCreditsAndPendingUnits(void) {
 
 void testNegotiatedMtuAndPerServiceCreditAreEnforced(void) {
   bccam_uart_link_endpoint_t link;
-  uint8_t payload[65] = {0};
+  uint8_t payload[BCCAM_UART_CAMERA_PROFILE_MTU + 1u] = {0};
 
   establish(&link);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK, bccam_uart_link_start_service_count(&link));
   reply_count(&link, 1);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_service_descriptor(&link, 0));
-  reply_descriptor(&link, 0, 0x44, 1, 0, "bitcraze.control");
+  reply_descriptor(&link, 0, 0x44, BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
   {
     const uint8_t credit[] = { BCCAM_UART_LINK_OP_CREDIT_UPDATE, 0, 0x44, 1 };
     TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
@@ -321,7 +321,7 @@ void testNegotiatedMtuAndPerServiceCreditAreEnforced(void) {
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_ERR_PAYLOAD_TOO_LONG,
     bccam_uart_link_send_normal(&link, 0x44, payload, sizeof(payload)));
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
-    bccam_uart_link_send_normal(&link, 0x44, payload, 64));
+    bccam_uart_link_send_normal(&link, 0x44, payload, BCCAM_UART_CAMERA_PROFILE_MTU));
   TEST_ASSERT_EQUAL_UINT8(0, bccam_uart_link_get_tx_credit(&link, 0x44));
 }
 
@@ -548,7 +548,7 @@ void testBothDefinedEstablishmentRejectionsLeaveLinkInactive(void) {
   }
 }
 
-void testDefaultCameraProfileRejectsAcceptedMtu63AndAccepts64(void) {
+void testDefaultCameraProfileRejectsAcceptedMtu84AndAccepts85(void) {
   bccam_uart_link_endpoint_t link;
   uint8_t version, service, request[64];
   uint16_t request_len;
@@ -558,12 +558,12 @@ void testDefaultCameraProfileRejectsAcceptedMtu63AndAccepts64(void) {
     bccam_uart_link_start_establishment(&link));
   take_unit(&link, &version, &service, request, &request_len);
   {
-    const uint8_t reply63[] = {
+    const uint8_t reply84[] = {
       BCCAM_UART_LINK_OP_ESTABLISH_REPLY, request[1],
-      BCCAM_UART_ESTABLISH_ACCEPTED, 1, 63, 0
+      BCCAM_UART_ESTABLISH_ACCEPTED, 1, BCCAM_UART_CAMERA_PROFILE_MTU - 1u, 0
     };
     TEST_ASSERT_EQUAL_INT(BCCAM_UART_ERR_MALFORMED_MANAGEMENT,
-      bccam_uart_link_receive_unit(&link, 1, 0, reply63, sizeof(reply63)));
+      bccam_uart_link_receive_unit(&link, 1, 0, reply84, sizeof(reply84)));
   }
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_LINK_INACTIVE, link.state);
 
@@ -571,9 +571,9 @@ void testDefaultCameraProfileRejectsAcceptedMtu63AndAccepts64(void) {
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_link_start_establishment(&link));
   take_unit(&link, &version, &service, request, &request_len);
-  accept_establishment(&link, request[1], 64);
+  accept_establishment(&link, request[1], BCCAM_UART_CAMERA_PROFILE_MTU);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_LINK_ACTIVE, link.state);
-  TEST_ASSERT_EQUAL_UINT16(64, link.negotiated_payload);
+  TEST_ASSERT_EQUAL_UINT16(BCCAM_UART_CAMERA_PROFILE_MTU, link.negotiated_payload);
 }
 
 void testCatalogCountZeroAndMaximumOrdinalHandleBoundaries(void) {
@@ -801,12 +801,12 @@ void testReestablishmentClearsPendingRxTxCreditAndCatalogState(void) {
   link.seen_ordinals[0] = 1;
   link.seen_handles[0] = 0x80;
   link.observed_credit_handles[0] = 0x80;
-  link.control_binding.valid = true;
-  link.control_binding.descriptor.handle = 7;
-  link.control_binding.tx_credit = 4;
-  link.control_binding.rx_advertised_credit = 1;
-  link.control_binding.rx_pending = true;
-  link.control_binding.rx_payload_len = 1;
+  link.apiservice_binding.valid = true;
+  link.apiservice_binding.descriptor.handle = 7;
+  link.apiservice_binding.tx_credit = 4;
+  link.apiservice_binding.rx_advertised_credit = 1;
+  link.apiservice_binding.rx_pending = true;
+  link.apiservice_binding.rx_payload_len = 1;
   link.tx_pending = true;
   link.tx_payload_len = 1;
   link.pending = BCCAM_UART_PENDING_SERVICE_COUNT;
@@ -816,8 +816,8 @@ void testReestablishmentClearsPendingRxTxCreditAndCatalogState(void) {
     bccam_uart_link_start_establishment(&link));
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_LINK_INACTIVE, link.state);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_PENDING_ESTABLISH, link.pending);
-  TEST_ASSERT_FALSE(link.control_binding.rx_pending);
-  TEST_ASSERT_FALSE(link.control_binding.valid);
+  TEST_ASSERT_FALSE(link.apiservice_binding.rx_pending);
+  TEST_ASSERT_FALSE(link.apiservice_binding.valid);
   TEST_ASSERT_FALSE(link.service_count_known);
   TEST_ASSERT_EQUAL_UINT8(0, link.seen_ordinals[0]);
   TEST_ASSERT_EQUAL_UINT8(0, link.seen_handles[0]);

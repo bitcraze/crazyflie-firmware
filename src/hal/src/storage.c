@@ -50,9 +50,8 @@
 
 // Low level memory access
 
-// ToDo: Shall we handle partition elsewhere?
-#define KVE_PARTITION_START (1024)
-#define KVE_PARTITION_LENGTH (7*1024)
+#define KVE_PARTITION_START EEPROM_KVE_PARTITION_START
+#define KVE_PARTITION_LENGTH EEPROM_KVE_PARTITION_LENGTH
 
 #define DEFAULT_DEFRAG_ON_STARTUP true
 
@@ -63,6 +62,7 @@
 #endif
 
 static SemaphoreHandle_t storageMutex;
+static volatile uint32_t formatCount;
 
 static size_t readEeprom(size_t address, void* data, size_t length)
 {
@@ -135,8 +135,15 @@ void storageInit()
   storageMutex = xSemaphoreCreateMutex();
 
   isInit = true;
-  if (DEFRAG_ON_STARTUP) {
-    kveDefrag(&kve);
+
+  // A table that does not check is left alone: storageTest() reformats it.
+  if (kveCheck(&kve)) {
+    // Streamed stores that a reset interrupted, before the defrag reclaims
+    // their space.
+    kveDropPending(&kve);
+    if (DEFRAG_ON_STARTUP) {
+      kveDefrag(&kve);
+    }
   }
 }
 
@@ -203,6 +210,96 @@ size_t storageFetch(const char *key, void* buffer, size_t length)
   return result;
 }
 
+size_t storageFetchAt(const char *key, size_t offset, void* buffer, size_t length)
+{
+  if (!isInit) {
+    return 0;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  size_t result = kveFetchAt(&kve, key, offset, buffer, length);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageGetSize(const char *key, size_t *size)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveGetSize(&kve, key, size);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamBegin(const char *key, size_t length)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamBegin(&kve, key, length);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamWrite(const char *key, size_t offset, const void *data, size_t length)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamWrite(&kve, key, offset, data, length);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamCommit(const char *key)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamCommit(&kve, key);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
+bool storageStreamAbort(const char *key)
+{
+  if (!isInit) {
+    return false;
+  }
+
+  xSemaphoreTake(storageMutex, portMAX_DELAY);
+
+  bool result = kveStreamAbort(&kve, key);
+
+  xSemaphoreGive(storageMutex);
+
+  return result;
+}
+
 bool storageDelete(const char* key)
 {
   if (!isInit) {
@@ -225,6 +322,7 @@ bool storageReformat() {
 
   kveFormat(&kve);
   bool pass = kveCheck(&kve);
+  formatCount++;
 
   xSemaphoreGive(storageMutex);
 
@@ -258,6 +356,11 @@ void storagePrintStats()
 
 static bool storageStats;
 
+uint32_t storageFormatCount(void)
+{
+  return formatCount;
+}
+
 static void printStats(void)
 {
   if (storageStats) {
@@ -276,6 +379,16 @@ static void doReformat(void)
   }
 }
 
+// A reformat clears the stored value of every persistent parameter: refuse it
+// if one of them refuses to be cleared (validating setter).
+static bool reformatSetter(const void *newValue)
+{
+  if (*(const uint8_t *)newValue == 0) {
+    return true;
+  }
+  return paramPersistentClearAllAllowed();
+}
+
 PARAM_GROUP_START(system)
 
 /**
@@ -286,6 +399,6 @@ PARAM_ADD_WITH_CALLBACK(PARAM_UINT8, storageStats, &storageStats, printStats)
 /**
  * @brief Set to nonzero to re-format the storage. Warning: all data will be lost!
  */
-PARAM_ADD_WITH_CALLBACK(PARAM_UINT8, storageReformat, &reformatValue, doReformat)
+PARAM_ADD_WITH_SETTER_AND_CALLBACK(PARAM_UINT8, storageReformat, &reformatValue, reformatSetter, doReformat)
 
 PARAM_GROUP_STOP(system)

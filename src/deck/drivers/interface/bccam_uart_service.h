@@ -39,12 +39,26 @@ typedef struct {
   uint16_t uart_errors;
   uint16_t tx_flushes;
   int32_t last_error;
-  uint8_t control_probe_done;
-  uint8_t control_schema_count;
+  uint8_t apiservice_probe_done;
+  uint8_t apiservice_contract_count;
 } bccam_uart_service_status_t;
 
 void bccam_uart_service_init(DeckInfo *deck_info);
 
+/** The runtime instance of the firmware UART client, for the API Service. */
+bccam_uart_runtime_t *bccam_uart_service_runtime(void);
+
+/**
+ * What prevents the deck from entering its bootloader. The QCC ROM bootloader
+ * is only reachable on UART1, so it can not be used if something else in the
+ * Crazyflie uses UART1 or its pins. Can change at runtime, if an app starts to
+ * use UART1.
+ *
+ * @return The name of the user of UART1, or NULL if the bootloader can be used.
+ */
+const char *bccam_uart_service_bootloader_blocked_by(void);
+
+/** Ignored, with a console message, if the bootloader is blocked. */
 void bccam_uart_service_request_bootloader(void);
 
 void bccam_uart_service_request_firmware(void);
@@ -84,8 +98,8 @@ typedef struct {
   const char *phase_message;
   bool incompatible;
   uint8_t advertised_service_count;
-  bool control_descriptor_present;
-  bccam_uart_service_descriptor_t control_descriptor;
+  bool apiservice_descriptor_present;
+  bccam_uart_service_descriptor_t apiservice_descriptor;
 } bccam_uart_service_test_startup_recovery_report_t;
 
 void bccam_uart_service_test_reset(void);
@@ -93,8 +107,8 @@ void bccam_uart_service_test_set_state(bccam_uart_service_state_t state);
 bool bccam_uart_service_test_handle_request(bccam_uart_service_test_request_t request);
 void bccam_uart_service_test_set_firmware_startup_result(
   bccam_uart_firmware_startup_result_t result);
-void bccam_uart_service_test_set_firmware_control_probe_phase(
-  bccam_uart_control_probe_phase_t phase);
+void bccam_uart_service_test_set_firmware_apiservice_probe_phase(
+  bccam_uart_apiservice_probe_phase_t phase);
 void bccam_uart_service_test_set_bootloader_enter_result(bool result);
 
 /**

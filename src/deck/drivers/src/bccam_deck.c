@@ -35,12 +35,17 @@
 #include "log.h"
 #include "param.h"
 #include "bccam_uart_service.h"
+#include "syslink2_apiservice.h"
+#include "bccam_apiservice.h"
 
 #define DEBUG_MODULE "BCCAM"
 #include "debug.h"
 
 // Deck controller logical GPIO mapping (STM32 deck-ctrl MCU)
-#define GPIO_UART_SEL DECKCTRL_GPIO_PIN_0  // PA0 - select expansion UART1
+// PA0 - QCC GPIO20. Selects the connector UART the deck firmware uses for the
+// link: LOW (the deck's default) = UART2, HIGH = UART1. The deck samples it
+// once at boot, so it must be stable before the QCC leaves reset.
+#define GPIO_UART_SEL DECKCTRL_GPIO_PIN_0
 #define GPIO_PWR_EN   DECKCTRL_GPIO_PIN_12 // PC15 - power enable
 
 static bool isInit = false;
@@ -194,20 +199,20 @@ static int32_t bcCamLogLastErr(uint32_t timestamp, void *data) {
   return status.last_error;
 }
 
-static uint8_t bcCamLogControlDone(uint32_t timestamp, void *data) {
+static uint8_t bcCamLogApiserviceDone(uint32_t timestamp, void *data) {
   (void)timestamp;
   (void)data;
   bccam_uart_service_status_t status;
   bccam_uart_service_get_status(&status);
-  return status.control_probe_done;
+  return status.apiservice_probe_done;
 }
 
-static uint8_t bcCamLogSchemaCount(uint32_t timestamp, void *data) {
+static uint8_t bcCamLogContractCount(uint32_t timestamp, void *data) {
   (void)timestamp;
   (void)data;
   bccam_uart_service_status_t status;
   bccam_uart_service_get_status(&status);
-  return status.control_schema_count;
+  return status.apiservice_contract_count;
 }
 
 static logByFunction_t driverStateLogDef = {
@@ -252,11 +257,11 @@ static logByFunction_t txFlushesLogDef = {
 static logByFunction_t lastLinkErrorLogDef = {
   .acquireInt32 = bcCamLogLastErr,
 };
-static logByFunction_t controlDoneLogDef = {
-  .acquireUInt8 = bcCamLogControlDone,
+static logByFunction_t apiserviceDoneLogDef = {
+  .acquireUInt8 = bcCamLogApiserviceDone,
 };
-static logByFunction_t schemaCountLogDef = {
-  .acquireUInt8 = bcCamLogSchemaCount,
+static logByFunction_t contractCountLogDef = {
+  .acquireUInt8 = bcCamLogContractCount,
 };
 
 static bool bcCamWriteFlash(const uint32_t memAddr, const uint8_t writeLen,
@@ -283,6 +288,10 @@ static uint8_t bcCamPropertiesQuery(void) {
 
   if (bccam_uart_service_state_has_active_bootloader(state)) {
     result |= DECK_MEMORY_MASK_BOOT_LOADER_ACTIVE;
+  }
+
+  if (bccam_uart_service_bootloader_blocked_by() != NULL) {
+    result |= DECK_MEMORY_MASK_UPGRADE_BLOCKED;
   }
 
   return result;
@@ -326,11 +335,17 @@ static void bcCamDeckInit(DeckInfo *info) {
     return;
   }
 
-  if (info == NULL || info->boardRevision == NULL ||
-      strcmp(info->boardRevision, "G") != 0) {
-    DEBUG_PRINT("Incompatible bcCam deck revision: expected G, got %s\n",
-                (info != NULL && info->boardRevision != NULL) ?
-                  info->boardRevision : "<missing>");
+  if (info == NULL || info->boardRevision == NULL) {
+    DEBUG_PRINT("Missing bcCam deck board revision\n");
+    return;
+  }
+
+  // Run the firmware link on connector UART2. Select it before powering the
+  // deck so the QCC never boots with UART_SEL undefined. This firmware only
+  // drives the link on UART2; UART1 is reserved for flashing through the QCC
+  // ROM bootloader, which does not look at this pin.
+  if (!gpioSetup(info, GPIO_UART_SEL, OUTPUT, LOW)) {
+    DEBUG_PRINT("Failed to select UART2\n");
     return;
   }
 
@@ -342,16 +357,20 @@ static void bcCamDeckInit(DeckInfo *info) {
 
   vTaskDelay(M2T(50));
 
-  // Select expansion UART1 for the STM32/QCC protocol link.
-  if (!gpioSetup(info, GPIO_UART_SEL, OUTPUT, HIGH)) {
-    DEBUG_PRINT("Failed to enable UART1\n");
-    return;
-  }
-
   bccam_uart_service_init(info);
+  syslink2_apiservice_init(bccam_uart_service_runtime());
+  const int apiserviceResult = bccam_apiservice_init();
+  if (apiserviceResult != 0) {
+    DEBUG_PRINT("API Service endpoint not registered (%d)\n", apiserviceResult);
+  }
 
   isInit = true;
   DEBUG_PRINT("bcCam deck initialized\n");
+
+  const char *blockedBy = bccam_uart_service_bootloader_blocked_by();
+  if (blockedBy != NULL) {
+    DEBUG_PRINT("bcCam firmware can not be updated, UART1 is used by %s\n", blockedBy);
+  }
 }
 
 #if defined(UNIT_TEST) || defined(UNIT_TEST_MODE)
@@ -376,7 +395,14 @@ static const DeckDriver bccam_deck = {
   .pid = 0x15,
   .name = "bcCam",
 
-  .usedPeriph = DECK_USING_UART1,
+  // UART2 carries the firmware link. UART1 reaches the QCC ROM bootloader and is
+  // only used to flash the deck. It is not declared here, to allow the deck to be
+  // used with decks on UART1 such as the Lighthouse deck. Entering the bootloader
+  // is refused in that case, see bccam_uart_service_bootloader_blocked_by().
+  //
+  // UART1 is initialized on the first bootloader entry and stays initialized
+  // until the Crazyflie restarts.
+  .usedPeriph = DECK_USING_UART2,
 
   .memoryDef = &bcCamMemoryDef,
 
@@ -411,6 +437,6 @@ LOG_ADD_BY_FUNCTION(LOG_UINT8, txCredit, &txCreditLogDef)
 LOG_ADD_BY_FUNCTION(LOG_UINT8, rxSlots, &rxSlotsLogDef)
 LOG_ADD_BY_FUNCTION(LOG_UINT16, txFlushes, &txFlushesLogDef)
 LOG_ADD_BY_FUNCTION(LOG_INT32, lastErr, &lastLinkErrorLogDef)
-LOG_ADD_BY_FUNCTION(LOG_UINT8, controlDone, &controlDoneLogDef)
-LOG_ADD_BY_FUNCTION(LOG_UINT8, schemaCount, &schemaCountLogDef)
+LOG_ADD_BY_FUNCTION(LOG_UINT8, apiserviceDone, &apiserviceDoneLogDef)
+LOG_ADD_BY_FUNCTION(LOG_UINT8, contractCount, &contractCountLogDef)
 LOG_GROUP_STOP(bcCam)

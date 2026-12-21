@@ -3,7 +3,7 @@
 #include "unity.h"
 #include <string.h>
 
-#define TEST_MEMORY_SIZE 100
+#define TEST_MEMORY_SIZE 200
 
 static size_t min(size_t a, size_t b)
 {
@@ -137,6 +137,23 @@ void testThatFindItemByKeyFindsAnItem() {
 
   kveStorageWriteItem(&kveMemory, hello_address, "hello", "world", 5);
   kveStorageWriteItem(&kveMemory, world_address, "world", "hello", 5);
+
+  // Test
+  size_t found_address = kveStorageFindItemByKey(&kveMemory, 0, "world");
+
+  // Assert
+  TEST_ASSERT_EQUAL(world_address, found_address);
+}
+
+void testThatFindItemByKeyWalksOverALengthWithBit7Set() {
+  // Fixture
+  // 0x90: the low byte of the length has bit 7 set
+  size_t hole_address = 0;
+  size_t world_address = 0x90;
+
+  kveStorageWriteHole(&kveMemory, hole_address, world_address - hole_address);
+  kveStorageWriteItem(&kveMemory, world_address, "world", "hello", 5);
+  kveStorageWriteEnd(&kveMemory, world_address + 13);
 
   // Test
   size_t found_address = kveStorageFindItemByKey(&kveMemory, 0, "world");

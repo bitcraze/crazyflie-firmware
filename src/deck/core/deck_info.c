@@ -66,10 +66,18 @@ static bool registerRequiredEstimator(StateEstimatorType estimator);
 static bool requiredLowInterferenceRadioMode = false;
 static bool requiredKalmanEstimatorAttitudeReversionOff = false;
 
+static bool isInit = false;
+
+#ifdef UNIT_TEST_MODE
+void deckInfoTestReset(void)
+{
+  isInit = false;
+  count = 0;
+}
+#endif
+
 void deckInfoInit()
 {
-  static bool isInit = false;
-
   if (isInit) return;
 
   enumerateDecks();
@@ -184,42 +192,98 @@ static void enumerateDecks(void)
   return;
 }
 
+// Buses can be used by more than one deck
+#define SHARED_BUSES (DECK_USING_I2C | DECK_USING_SPI)
+
+const DeckInfo *deckFindPeriphUser(const DeckInfo *self, uint32_t periph)
+{
+  for (int i = 0; i < count; i++)
+  {
+    const DeckDriver *driver = deckInfos[i].driver;
+    const uint32_t used = (driver->usedPeriph | driver->usedGpio) & ~SHARED_BUSES;
+    if (&deckInfos[i] != self && (used & periph) != 0) {
+      return &deckInfos[i];
+    }
+  }
+
+  return NULL;
+}
+
+static const char *driverName(const DeckDriver *driver)
+{
+  return driver->name ? driver->name : "unnamed deck";
+}
+
+static void printConflictingResources(const char *nameA, const char *nameB, uint32_t resources)
+{
+  // UARTs are before their pins, to be reported as UARTs when both pins are in conflict
+  static const struct {
+    uint32_t mask;
+    const char *name;
+  } resourceNames[] = {
+    {DECK_USING_UART1, "UART1"},
+    {DECK_USING_UART2, "UART2"},
+    {DECK_USING_PC10, "pin TX1"},
+    {DECK_USING_PC11, "pin RX1"},
+    {DECK_USING_PA2, "pin TX2"},
+    {DECK_USING_PA3, "pin RX2"},
+    {DECK_USING_PB6, "pin SCL"},
+    {DECK_USING_PB7, "pin SDA"},
+    {DECK_USING_IO_1, "pin IO_1"},
+    {DECK_USING_IO_2, "pin IO_2"},
+    {DECK_USING_IO_3, "pin IO_3"},
+    {DECK_USING_IO_4, "pin IO_4"},
+    {DECK_USING_PA5, "pin SCK"},
+    {DECK_USING_PA6, "pin MISO"},
+    {DECK_USING_PA7, "pin MOSI"},
+    {DECK_USING_TIMER3, "timer 3"},
+    {DECK_USING_TIMER4, "timer 4"},
+    {DECK_USING_TIMER5, "timer 5"},
+    {DECK_USING_TIMER9, "timer 9"},
+    {DECK_USING_TIMER10, "timer 10"},
+    {DECK_USING_TIMER14, "timer 14"},
+  };
+
+  for (size_t i = 0; i < sizeof(resourceNames) / sizeof(resourceNames[0]); i++) {
+    if ((resources & resourceNames[i].mask) == resourceNames[i].mask) {
+      DEBUG_PRINT("ERROR: %s and %s both use %s\n", nameA, nameB, resourceNames[i].name);
+      resources &= ~resourceNames[i].mask;
+    }
+  }
+
+  if (resources != 0) {
+    DEBUG_PRINT("ERROR: %s and %s both use resources 0x%08x\n", nameA, nameB, (unsigned int)resources);
+  }
+}
+
 static void checkPeriphAndGpioConflicts(void)
 {
   bool noError = true;
-  uint32_t usedPeriph = 0;
-  uint32_t usedGpio = 0;
 
   for (int i = 0; i < count; i++)
   {
-    uint32_t matchPeriph = usedPeriph & deckInfos[i].driver->usedPeriph;
-    if (matchPeriph != 0) {
-      //
-      // Here we know that two decks share a periph, that is only ok if it is a
-      // bus. So, we check if the matching periphs contain a non-bus peripheral
-      // by ANDing with the inverse of a mask made up with all bus peripherals.
-      //
-      uint32_t bus_mask = ~(DECK_USING_I2C | DECK_USING_SPI);
-      if ((matchPeriph & bus_mask) != 0) {
-        DEBUG_PRINT("ERROR: Driver Periph usage conflicts with a "
-                    "previously enumerated deck driver. No decks will be "
-                    "initialized!\n");
-        noError = false;
+    for (int j = i + 1; j < count; j++)
+    {
+      const DeckDriver *a = deckInfos[i].driver;
+      const DeckDriver *b = deckInfos[j].driver;
+
+      const uint32_t conflicts = (a->usedPeriph & b->usedPeriph & ~SHARED_BUSES) |
+                                 (a->usedGpio & b->usedGpio);
+      if (conflicts == 0) {
+        continue;
+      }
+
+      noError = false;
+      if (a == b) {
+        DEBUG_PRINT("ERROR: Two decks use the %s driver, only one is supported\n", driverName(a));
+      } else {
+        printConflictingResources(driverName(a), driverName(b), conflicts);
       }
     }
-
-    if (usedGpio & deckInfos[i].driver->usedGpio) {
-      DEBUG_PRINT("ERROR: Driver Gpio usage conflicts with a "
-                  "previously enumerated deck driver. No decks will be "
-                  "initialized!\n");
-      noError = false;
-    }
-
-    usedPeriph |= deckInfos[i].driver->usedPeriph;
-    usedGpio |= deckInfos[i].driver->usedGpio;
   }
 
   if (!noError) {
+    DEBUG_PRINT("ERROR: Deck conflict, no decks will be initialized!\n");
     count = 0;
   }
 }

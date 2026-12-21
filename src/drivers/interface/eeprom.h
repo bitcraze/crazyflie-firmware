@@ -31,7 +31,17 @@
 #include <stdbool.h>
 #include "i2cdev.h"
 
-#define EEPROM_SIZE         0x1FFF
+/** The 24AA64: 64 kbit, addresses 0 to 0x1FFF. */
+#define EEPROM_SIZE         0x2000
+
+/**
+ * EEPROM layout: the config block area from address 0, then the
+ * persistent storage (kve) partition, see storage.c. Only the config block
+ * area is exposed over CRTP, as MEM_TYPE_EEPROM: the partition may hold
+ * secret values, and it has its own owner, which raw writes would bypass.
+ */
+#define EEPROM_KVE_PARTITION_START   1024
+#define EEPROM_KVE_PARTITION_LENGTH  (7 * 1024)
 
 /**
  * Initialize the i2c eeprom module

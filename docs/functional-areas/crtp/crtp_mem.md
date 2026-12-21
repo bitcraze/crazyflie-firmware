@@ -11,7 +11,7 @@ Using the memory access gives the possibility to:
 
 Currently the following memories are supported:
 
--   Crazyflie 2.x onboard EEPROM
+-   Crazyflie 2.x onboard EEPROM, its config block area only
 -   Crazyflie 2.x expansion board 1-wire memories
 
 There\'s more information available for how the EEPROM is structured and

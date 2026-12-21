@@ -7,12 +7,14 @@
 #define BCCAM_UART_LINK_VERSION_1 1u
 #define BCCAM_UART_BOOTSTRAP_PAYLOAD_MTU 8u
 #define BCCAM_UART_LINK_V1_MIN_MTU 31u
-#define BCCAM_UART_CAMERA_PROFILE_MTU 64u
+#define BCCAM_UART_CAMERA_PROFILE_MTU 85u
 #define BCCAM_UART_NORMAL_MAX_PAYLOAD 256u
 #define BCCAM_UART_SERVICE_LINK_MANAGEMENT 0u
 #define BCCAM_UART_SERVICE_CONTRACT_ID_MAX_LEN 24u
-#define BCCAM_UART_CONTROL_CONTRACT_MAJOR 1u
-/** Supported major version of the bitcraze.console service contract. */
+/** Major version of the api service bound by the Crazyflie, see
+ * docs/functional-areas/camera-deck-apiservice.md. */
+#define BCCAM_UART_APISERVICE_CONTRACT_MAJOR 1u
+/** Supported major version of the console service contract. */
 #define BCCAM_UART_CONSOLE_CONTRACT_MAJOR 1u
 
 typedef enum bccam_uart_result_t {
@@ -117,7 +119,7 @@ typedef struct bccam_uart_link_endpoint_t {
   uint8_t seen_handles[32];
   uint8_t pending_tx_credit[256];
   uint8_t observed_credit_handles[32];
-  bccam_uart_service_binding_t control_binding;
+  bccam_uart_service_binding_t apiservice_binding;
   /** Compatible Console service and its independent receive slot. */
   bccam_uart_service_binding_t console_binding;
   bool tx_pending;
@@ -208,7 +210,7 @@ int bccam_uart_link_clear_fault(bccam_uart_link_endpoint_t *endpoint);
 int bccam_uart_link_note_tx_failure(bccam_uart_link_endpoint_t *endpoint);
 
 bool bccam_uart_link_catalog_complete(const bccam_uart_link_endpoint_t *endpoint);
-bool bccam_uart_link_control_binding(const bccam_uart_link_endpoint_t *endpoint,
+bool bccam_uart_link_apiservice_binding(const bccam_uart_link_endpoint_t *endpoint,
                                      bccam_uart_service_descriptor_t *descriptor);
 
 /**
@@ -217,7 +219,7 @@ bool bccam_uart_link_control_binding(const bccam_uart_link_endpoint_t *endpoint,
  * @param endpoint Link endpoint whose immutable service catalog was queried.
  * @param descriptor Optional output that receives a copy of the discovered
  *                   Console descriptor when a binding exists. May be NULL.
- * @return true when a bitcraze.console service with a supported major version
+ * @return true when a console service with a supported major version
  *         is bound, otherwise false. A NULL endpoint returns false.
  */
 bool bccam_uart_link_console_binding(const bccam_uart_link_endpoint_t *endpoint,

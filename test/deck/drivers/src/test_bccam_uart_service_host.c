@@ -13,8 +13,18 @@
 // @MODULE "bccam_uart_link.c"
 // @MODULE "bccam_uart_runtime.c"
 
+void bccam_bootloader_uart_client_test_set_uart_in_use(bool in_use);
 void bccam_bootloader_uart_client_test_queue_rx(const uint8_t *bytes,
                                                 uint32_t length);
+
+static const DeckDriver uart1_driver = { .name = "bcLighthouse4" };
+static const DeckInfo uart1_deck = { .driver = &uart1_driver };
+static const DeckInfo *uart1_user;
+const DeckInfo *deckFindPeriphUser(const DeckInfo *self, uint32_t periph) {
+  (void)self;
+  TEST_ASSERT_EQUAL_HEX32(DECK_USING_UART1, periph);
+  return uart1_user;
+}
 
 static bool console_accept_output;
 static uint8_t console_output[128];
@@ -53,6 +63,8 @@ bool consoleSourceSend(const ConsoleSource *source, const uint8_t *data, size_t 
 }
 
 void setUp(void) {
+  uart1_user = NULL;
+  bccam_bootloader_uart_client_test_set_uart_in_use(false);
   console_accept_output = false;
   console_output_length = 0u;
   console_enabled_check_count = 0u;
@@ -109,7 +121,7 @@ static void complete_service_link_establishment(void)
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_ESTABLISH, establish->bytes[6]);
   const uint8_t reply[] = {
     BCCAM_UART_LINK_OP_ESTABLISH_REPLY, establish->bytes[7],
-    BCCAM_UART_ESTABLISH_ACCEPTED, 1, 64, 0
+    BCCAM_UART_ESTABLISH_ACCEPTED, 1, BCCAM_UART_CAMERA_PROFILE_MTU, 0
   };
   service_receive_management(reply, sizeof(reply));
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_FW_ACTIVE,
@@ -141,8 +153,8 @@ static void complete_console_service_link_establishment(void)
                           descriptor_request->bytes[6]);
   const uint8_t descriptor_reply[] = {
     BCCAM_UART_LINK_OP_SERVICE_DESCRIPTOR, descriptor_request->bytes[7], 0,
-    7, 1, 0, 16,
-    'b','i','t','c','r','a','z','e','.','c','o','n','s','o','l','e'
+    7, BCCAM_UART_CONSOLE_CONTRACT_MAJOR, 0, 7,
+    'c','o','n','s','o','l','e'
   };
   service_receive_management(descriptor_reply, sizeof(descriptor_reply));
   bccam_uart_service_test_set_console_source_registered(true);
@@ -190,13 +202,13 @@ void testCompatibleStartupBecomesFirmwareActive(void) {
                         bccam_uart_service_get_state());
 }
 
-void testControlZeroZeroIncompatibilityStopsWithoutResetLoop(void) {
+void testApiserviceIncompatibilityStopsWithoutResetLoop(void) {
   bccam_uart_service_test_startup_recovery_report_t report = {0};
   bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_FW_ESTABLISHING);
   bccam_uart_service_test_set_firmware_startup_result(
     BCCAM_UART_FIRMWARE_STARTUP_INCOMPATIBLE);
-  bccam_uart_service_test_set_firmware_control_probe_phase(
-    BCCAM_UART_CONTROL_PROBE_WAITING_FOR_CONTROL_SERVICE);
+  bccam_uart_service_test_set_firmware_apiservice_probe_phase(
+    BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_APISERVICE);
 
   bccam_uart_service_test_poll_once();
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_FW_INCOMPATIBLE,
@@ -225,8 +237,8 @@ void testIncompatibleSessionBootNoticeStartsFreshEstablishment(void) {
                           descriptor_request->bytes[6]);
   const uint8_t descriptor_reply[] = {
     BCCAM_UART_LINK_OP_SERVICE_DESCRIPTOR, descriptor_request->bytes[7], 0,
-    7, 0, 0, 16,
-    'b','i','t','c','r','a','z','e','.','c','o','n','t','r','o','l'
+    7, BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, 3,
+    'a','p','i'
   };
   const uint8_t sends_before_incompatible = uart_send_count();
   service_receive_management(descriptor_reply, sizeof(descriptor_reply));
@@ -303,6 +315,37 @@ void testBootloaderRequestRemainsAvailableFromIncompatibleState(void) {
                         bccam_uart_service_get_state());
 }
 
+void testBootloaderRequestIsRefusedWithoutTouchingTheDeckWhenUart1IsUsed(void) {
+  TEST_ASSERT_NULL(bccam_uart_service_bootloader_blocked_by());
+  establish_service_link();
+  const uint8_t client_events = bccam_firmware_uart_client_test_trace_count();
+  const uint8_t controller_events = bccam_deck_controller_test_trace_count();
+  uart1_user = &uart1_deck;
+
+  TEST_ASSERT_EQUAL_STRING("bcLighthouse4",
+                           bccam_uart_service_bootloader_blocked_by());
+  TEST_ASSERT_FALSE(bccam_uart_service_test_handle_request(
+    BCCAM_UART_SERVICE_TEST_REQ_ENTER_BOOTLOADER));
+
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_FW_ACTIVE,
+                        bccam_uart_service_get_state());
+  TEST_ASSERT_EQUAL_UINT8(client_events,
+                          bccam_firmware_uart_client_test_trace_count());
+  TEST_ASSERT_EQUAL_UINT8(controller_events,
+                          bccam_deck_controller_test_trace_count());
+}
+
+void testBootloaderRequestIsRefusedWhenAnAppUsesUart1(void) {
+  establish_service_link();
+  bccam_bootloader_uart_client_test_set_uart_in_use(true);
+
+  TEST_ASSERT_NOT_NULL(bccam_uart_service_bootloader_blocked_by());
+  TEST_ASSERT_FALSE(bccam_uart_service_test_handle_request(
+    BCCAM_UART_SERVICE_TEST_REQ_ENTER_BOOTLOADER));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_FW_ACTIVE,
+                        bccam_uart_service_get_state());
+}
+
 void testFlashWriteRequiresReadyBootloader(void) {
   const uint8_t bytes[] = {1, 2, 3, 4};
   TEST_ASSERT_FALSE(bccam_uart_service_write_flash(0, sizeof(bytes), bytes,
@@ -315,8 +358,8 @@ void testPollFailureFormattingKeepsLinkDiagnostics(void) {
   char text[256];
   bccam_firmware_uart_client_observation_t observation = {0};
   observation.link_state = BCCAM_UART_LINK_FAULT;
-  observation.control_probe_phase =
-    BCCAM_UART_CONTROL_PROBE_WAITING_FOR_LINK;
+  observation.apiservice_probe_phase =
+    BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_LINK;
   observation.startup_result = BCCAM_UART_FIRMWARE_STARTUP_ABNORMAL;
   observation.counters.tx_failures = 1;
   observation.counters.link_faults = 1;
@@ -461,7 +504,7 @@ void testLateReplyToPreviousEstablishIsIgnored(void) {
   bccam_uart_service_test_handle_rx_event(&uart_error_event);
   const uint8_t late_reply[] = {
     BCCAM_UART_LINK_OP_ESTABLISH_REPLY, last_uart_send()->bytes[7],
-    BCCAM_UART_ESTABLISH_ACCEPTED, 1, 64, 0
+    BCCAM_UART_ESTABLISH_ACCEPTED, 1, BCCAM_UART_CAMERA_PROFILE_MTU, 0
   };
 
   TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(
@@ -593,7 +636,7 @@ void testServiceStatusSnapshotAndCacheTrackState(void) {
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_FW_ACTIVE,
                         status.service_state);
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_ACTIVE, status.link_state);
-  TEST_ASSERT_EQUAL_UINT8(1, status.control_probe_done);
+  TEST_ASSERT_EQUAL_UINT8(1, status.apiservice_probe_done);
   TEST_ASSERT_EQUAL_INT32(BCCAM_UART_OK, status.last_error);
 
   bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
@@ -613,17 +656,25 @@ void testBootloaderEntrySuspendsFirmwareSession(void) {
                         status.service_state);
 }
 
+/**
+ * Verify the startup timeout runs from the first poll of the link, not from
+ * before the reset of the deck: the reset can take longer than the timeout when
+ * another deck keeps the I2C bus busy.
+ */
 void testStartupDeadlineEdgesAndPhaseDiagnostics(void) {
+  const uint32_t first_poll = 5000;
   bccam_uart_service_test_startup_recovery_report_t report = {0};
   bccam_uart_service_test_start_firmware_establishment();
   TEST_ASSERT_EQUAL_STRING(
     "startup stopped while waiting for Camera Link establishment or catalog enumeration.",
     bccam_uart_service_test_startup_phase_message());
-  TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(2999,
-                                                                    &report));
+  TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(
+    first_poll, &report));
+  TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(
+    first_poll + 2999, &report));
   TEST_ASSERT_EQUAL_UINT32(0, report.reset_count);
-  TEST_ASSERT_TRUE(bccam_uart_service_test_update_startup_watchdog(3000,
-                                                                   &report));
+  TEST_ASSERT_TRUE(bccam_uart_service_test_update_startup_watchdog(
+    first_poll + 3000, &report));
   TEST_ASSERT_EQUAL_UINT32(1, report.reset_count);
   TEST_ASSERT_EQUAL_UINT32(3000, report.timeout_ms);
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_FW_RESETTING,
@@ -651,8 +702,8 @@ void testIncompatibleAndReadyStartupDisableDeadlineRecovery(void) {
 void testActiveLinkWithStalledStartupReportsOnceWithoutReset(void) {
   bccam_uart_service_test_startup_recovery_report_t report = {0};
   establish_service_link();
-  bccam_uart_service_test_set_firmware_control_probe_phase(
-    BCCAM_UART_CONTROL_PROBE_WAITING_FOR_RESPONSE);
+  bccam_uart_service_test_set_firmware_apiservice_probe_phase(
+    BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_RESPONSE);
 
   TEST_ASSERT_FALSE(bccam_uart_service_test_update_startup_watchdog(2999,
                                                                     &report));
@@ -714,8 +765,8 @@ void testInactiveDiagnosticUsesFinalizedLifecycleName(void) {
   char text[256];
   bccam_firmware_uart_client_observation_t observation = {0};
   observation.link_state = BCCAM_UART_LINK_INACTIVE;
-  observation.control_probe_phase =
-    BCCAM_UART_CONTROL_PROBE_WAITING_FOR_LINK;
+  observation.apiservice_probe_phase =
+    BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_LINK;
   observation.startup_result = BCCAM_UART_FIRMWARE_STARTUP_WAITING;
   bccam_uart_service_test_format_poll_failure(text, sizeof(text),
                                                BCCAM_UART_ERR_BAD_CRC,

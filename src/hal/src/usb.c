@@ -51,6 +51,7 @@
 #include "static_mem.h"
 #include "vcp_esc_passthrough.h"
 #include "bootloader.h"
+#include "radio_bl_lock.h"
 
 NO_DMA_CCM_SAFE_ZERO_INIT __ALIGN_BEGIN USB_OTG_CORE_HANDLE    USB_OTG_dev __ALIGN_END ;
 
@@ -313,6 +314,9 @@ USBD_Usr_cb_TypeDef USR_cb =
 
 static void resetUSB(void) {
   portBASE_TYPE xTaskWokenByReceive = pdFALSE;
+
+  // Reset, suspend (probably unplugged) or disconnect: no host until configured again
+  radioBlLockSetUsbHostPresentFromIsr(false);
 
   crtpSetLink(radiolinkGetLink());
 
@@ -726,6 +730,7 @@ void USBD_USR_DeviceReset(uint8_t speed)
 */
 void USBD_USR_DeviceConfigured(void)
 {
+  radioBlLockSetUsbHostPresentFromIsr(true);
 }
 
 /**
@@ -745,6 +750,11 @@ void USBD_USR_DeviceSuspended(void)
 */
 void USBD_USR_DeviceResumed(void)
 {
+  // Suspend cleared the host presence, restore it if the host resumes a
+  // configured device (no new enumeration happens in that case)
+  if (USB_OTG_dev.dev.device_old_status == USB_OTG_CONFIGURED) {
+    radioBlLockSetUsbHostPresentFromIsr(true);
+  }
 }
 
 

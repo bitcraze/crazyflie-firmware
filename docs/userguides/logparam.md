@@ -252,6 +252,35 @@ Example:
 
          PARAM_ADD_WITH_CALLBACK(PARAM_UINT8, setIO1pin, &pinValue, &myCallbackFunction)
 
+### Validating setter to accept or refuse a new parameter value
+
+Using the macro `PARAM_ADD_WITH_SETTER` (or `PARAM_ADD_WITH_SETTER_AND_CALLBACK` to also get the
+notification callback) it is possible to register a setter function that is called *before* a new value
+is written. It gets a pointer to the requested value and returns `true` to accept it or `false` to refuse
+it, in which case nothing is written.
+
+The setter is called for writes from the client (by id or by name) and from `paramSetInt()`/`paramSetFloat()`.
+For a persistent parameter it is also called, with `NULL`, before the stored value is cleared (the
+parameter then reverts to its default value at next boot), and the clear is refused if the setter returns
+`false`. It is not called when the stored value is loaded at boot, nor when the value is stored.
+
+When a write from the client is refused, the reply carries the current value of the parameter so
+that the client's cached value stays correct. A refused write by name replies `EPERM`.
+
+Like the callback, the setter runs in the context of the writer (usually the parameter task) and must not block.
+
+Example:
+
+         static bool mySetterFunction(const void *newValue)
+         {
+            // Refuse values above 10, and clearing the stored value
+            return newValue != NULL && *(const uint8_t *)newValue <= 10;
+         }
+
+         ...
+
+         PARAM_ADD_WITH_SETTER(PARAM_UINT8 | PARAM_PERSISTENT, myParam, &myVariable, &mySetterFunction)
+
 ### Debug logging
 
 Sometimes it is useful to log data when debugging a module, but we want the logs to be disabled by default to avoid

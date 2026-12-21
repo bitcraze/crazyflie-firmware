@@ -64,6 +64,9 @@ static EventGroupHandle_t isrEvents;
 
 static bool hasOverrun = false;
 
+static uart2RxCallback_t rxCallback;
+static uart2ErrorCallback_t errorCallback;
+
 #ifndef CONFIG_MOTORS_ESC_PROTOCOL_DSHOT
 /**
   * Configures the UART DMA. Mainly used for FreeRTOS trace
@@ -192,6 +195,52 @@ void uart2SetBaudrate(const uint32_t baudrate)
 bool uart2Test(void)
 {
   return isInit;
+}
+
+void uart2SetCallbacks(uart2RxCallback_t rx_callback,
+                       uart2ErrorCallback_t error_callback)
+{
+  const uint32_t irqWasEnabled = NVIC_GetEnableIRQ(UART2_IRQ);
+  NVIC_DisableIRQ(UART2_IRQ);
+  rxCallback = rx_callback;
+  errorCallback = error_callback;
+  if (irqWasEnabled != 0) {
+    NVIC_EnableIRQ(UART2_IRQ);
+  }
+}
+
+void uart2ClearCallbacks(void)
+{
+  uart2SetCallbacks(NULL, NULL);
+}
+
+bool uart2SendDataWaitComplete(uint32_t size,
+                               const uint8_t* data,
+                               uint32_t timeoutTicks)
+{
+  if (!isInit || (size > 0 && data == NULL)) {
+    return false;
+  }
+
+  const TickType_t deadline = xTaskGetTickCount() + timeoutTicks;
+  for (uint32_t i = 0; i < size; i++) {
+    while (!(UART2_TYPE->SR & USART_FLAG_TXE)) {
+      if ((int32_t)(xTaskGetTickCount() - deadline) >= 0) {
+        return false;
+      }
+    }
+    UART2_TYPE->DR = (data[i] & 0x00FF);
+  }
+
+  if (size > 0) {
+    while (!(UART2_TYPE->SR & USART_FLAG_TC)) {
+      if ((int32_t)(xTaskGetTickCount() - deadline) >= 0) {
+        return false;
+      }
+    }
+  }
+
+  return true;
 }
 
 static const int TX_DONE = (1<<0);
@@ -326,14 +375,22 @@ void __attribute__((used)) DMA1_Stream6_IRQHandler(void)
 
 void __attribute__((used)) USART2_IRQHandler(void)
 {
+  BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+  const uint32_t status = UART2_TYPE->SR;
+  const bool hasRxData = (status & USART_FLAG_RXNE) != 0;
+  const bool hasError = ((status & USART_FLAG_ORE) != 0) ||
+                        ((status & USART_FLAG_NE) != 0) ||
+                        ((status & USART_FLAG_FE) != 0) ||
+                        ((status & USART_FLAG_PE) != 0);
 
-  uint32_t status = UART2_TYPE->SR;
-  if ((UART2_TYPE->SR & USART_FLAG_RXNE) != 0)
+  if (hasRxData)
   {
-    BaseType_t xHigherPriorityTaskWoken = pdFALSE;
     uint8_t rxData = USART_ReceiveData(UART2_TYPE) & 0x00FF;
-    xStreamBufferSendFromISR(rxStream, &rxData, 1, &xHigherPriorityTaskWoken );
-    portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
+    if (rxCallback != NULL) {
+      rxCallback(rxData, &xHigherPriorityTaskWoken);
+    } else {
+      xStreamBufferSendFromISR(rxStream, &rxData, 1, &xHigherPriorityTaskWoken);
+    }
   }
 
   if ((UART2_TYPE->SR & USART_FLAG_TXE) != 0)
@@ -347,25 +404,29 @@ void __attribute__((used)) USART2_IRQHandler(void)
 
         txBuffer = 0;
 
-        BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-        xEventGroupSetBitsFromISR(isrEvents, TX_DONE, &xHigherPriorityTaskWoken );
-        portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
+        xEventGroupSetBitsFromISR(isrEvents, TX_DONE, &xHigherPriorityTaskWoken);
       }
     }
   }
 
-  if ((status & USART_FLAG_ORE) != 0 ||
-      (status & USART_FLAG_NE) != 0 ||
-      (status & USART_FLAG_FE) != 0 ||
-      (status & USART_FLAG_PE) != 0) {
+  if (hasError) {
     /** if we get here, the error is most likely caused by an overrun!
      * - PE (Parity error), FE (Framing error), NE (Noise error), ORE (OverRun error)
      * - and IDLE (Idle line detected) pending bits are cleared by software sequence:
      * - reading USART_SR register followed reading the USART_DR register.
+     * When RXNE was set, the DR read above already completed that sequence;
+     * reading DR again could drop a byte that arrived in between.
      */
-    asm volatile ("" : "=m" (UART2_TYPE->SR) : "r" (UART2_TYPE->SR)); // force non-optimizable reads
-    asm volatile ("" : "=m" (UART2_TYPE->DR) : "r" (UART2_TYPE->DR)); // of these two registers
+    if (!hasRxData) {
+      asm volatile ("" : "=m" (UART2_TYPE->SR) : "r" (UART2_TYPE->SR)); // force non-optimizable reads
+      asm volatile ("" : "=m" (UART2_TYPE->DR) : "r" (UART2_TYPE->DR)); // of these two registers
+    }
 
     hasOverrun = true;
+    if (errorCallback != NULL) {
+      errorCallback(&xHigherPriorityTaskWoken);
+    }
   }
+
+  portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
 }

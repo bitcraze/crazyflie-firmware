@@ -219,6 +219,18 @@ It will connect to the Crazyflie with the specified address, put it in bootloade
 
 Note: this method does not work if the Crazyflie does not start, for instance if the current flashed binary is corrupt. You will have to fall back to manually entering bootloader mode.
 
+#### Radio bootloader USB lock
+
+To prevent a Crazyflie from being reprogrammed over the air, the persistent parameter `system.radioBlLock`
+can be set to 1 (and stored). The nRF51 then refuses requests over radio or BLE to reboot to the bootloader
+unless the Crazyflie is connected to a computer over USB (enumerated by a USB host). The read-only parameter
+`system.radioBlLockActive` is 1 when the lock is in force in the nRF51; it stays 0 if the nRF51 firmware does
+not support the lock. Disabling the lock, clearing its stored value, or reformatting the storage
+(`system.storageReformat`) while its value is stored, is only accepted while USB is connected.
+Note that the lock relies on the stored parameter: if the persistent storage cannot be read at boot, or is
+found corrupt and automatically reformatted, the lock comes up disabled. Check `system.radioBlLock` and
+`system.radioBlLockActive` after such an event.
+
 ### Using a debug adapter
 
 You need:

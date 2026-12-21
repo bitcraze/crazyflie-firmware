@@ -237,7 +237,7 @@ def check_structs(elf, what: str, core: bool) -> dict:
     if what == 'log':
         struct_len = 12
     else:
-        struct_len = 20
+        struct_len = 24
 
     while offset < stop_offset:
         #
@@ -255,6 +255,7 @@ def check_structs(elf, what: str, core: bool) -> dict:
         #   void * address;
         #   void * callback;
         #   void * getter;
+        #   void * setter;
         # };
         #
         # We want the type and the name. For params, extended_type is added
@@ -264,7 +265,7 @@ def check_structs(elf, what: str, core: bool) -> dict:
         if what == 'log':
             t, addr = struct.unpack('<BxxxI4x', buffer)
         else:
-            t, extended_type, addr = struct.unpack('<BBxxI12x', buffer)
+            t, extended_type, addr = struct.unpack('<BBxxI16x', buffer)
             t |= extended_type << 8
 
         #

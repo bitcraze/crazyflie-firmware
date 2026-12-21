@@ -10,6 +10,8 @@
 #include "deckctrl_gpio.h" // @NO_MODULE
 #include "mem.h" // @NO_MODULE
 #include "task.h" // @NO_MODULE
+#include "syslink2_apiservice.h" // @NO_MODULE
+#include "bccam_apiservice.h" // @NO_MODULE
 // @MODULE "bccam_bootloader_uart_client.c"
 // @MODULE "bccam_deck.c"
 // @MODULE "bccam_deck_controller.c"
@@ -31,6 +33,9 @@ DeckInfo *deckInfo(int index) {
   TEST_ASSERT_EQUAL_INT(0, index);
   return installed_deck;
 }
+const DeckInfo *deckFindPeriphUser(const DeckInfo *self, uint32_t periph) {
+  (void)self; (void)periph; return NULL;
+}
 void memoryRegisterHandler(const MemoryHandlerDef_t *handler) { (void)handler; }
 bool deckctrl_gpio_set_direction(DeckInfo *info, DeckCtrlGPIOPin pin,
                                  uint32_t direction) {
@@ -40,6 +45,8 @@ bool deckctrl_gpio_write(DeckInfo *info, DeckCtrlGPIOPin pin, uint32_t value) {
   (void)info; (void)pin; (void)value; return true;
 }
 void vTaskDelay(const TickType_t ticks) { (void)ticks; }
+void syslink2_apiservice_init(bccam_uart_runtime_t *runtime) { (void)runtime; }
+int bccam_apiservice_init(void) { return 0; }
 void vPortEnterCritical(void) {}
 void vPortExitCritical(void) {}
 bool consoleSourceIsEnabled(const ConsoleSource *source) {

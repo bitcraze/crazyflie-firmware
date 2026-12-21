@@ -116,7 +116,8 @@ unsigned int paramGetUint(paramVarId_t varid);
 
 /** Set int value of an int parameter (1-4 bytes)
  *
- *  An update is also send to the client
+ *  An update is also send to the client. If the parameter has a validating
+ *  setter that refuses the value, nothing is written and no update is sent.
  *
  * @param varid variable ID, returned by paramGetVarId()
  * @param valuei Value to set in the variable
@@ -125,7 +126,8 @@ void paramSetInt(paramVarId_t varid, int valuei);
 
 /** Set float value of a float parameter
  *
- *  An update is also send to the client
+ *  An update is also send to the client. If the parameter has a validating
+ *  setter that refuses the value, nothing is written and no update is sent.
  *
  * @param varid variable ID, returned by paramGetVarId()
  * @param valuef Value to set in the variable
@@ -141,6 +143,16 @@ void paramSetFloat(paramVarId_t varid, float valuef);
  * @return true if the value was stored successfully
  */
 bool paramPersistentStoreByVarId(paramVarId_t varid);
+
+/** Check that every stored persistent parameter may be cleared
+ *
+ * Asks the validating setter (with NULL) of each persistent parameter that has
+ * a stored value. To be used before an operation that erases all stored
+ * values, such as a storage reformat.
+ *
+ * @return true if no validating setter refuses its stored value to be cleared
+ */
+bool paramPersistentClearAllAllowed(void);
 
 /**
  * @brief Initialize the parameter subsystem

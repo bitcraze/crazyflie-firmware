@@ -325,3 +325,146 @@ config DEFRAG_STORAGE_ON_STARTUP
         fragmentation level.
 
 endmenu
+
+menu "API Service bridge"
+
+config CRTP_APISERVICE
+    bool "CRTP API Service bridge"
+    default y
+    help
+        CRTP port 10 bridge that lets a client list the API Service endpoints,
+        such as the Camera Deck, and send API Service requests to them.
+        With no endpoint registered it serves an empty catalog.
+
+config CRTP_APISERVICE_SLOTS
+    int "Requests in flight"
+    depends on CRTP_APISERVICE
+    range 1 16
+    default 4
+    help
+        Number of requests the bridge holds at once, across all endpoints.
+        Reported to clients as max_in_flight.
+
+config CRTP_APISERVICE_MAX_MESSAGE
+    int "Largest API Service message, in bytes"
+    depends on CRTP_APISERVICE
+    range 256 1024 if APISERVICE_STORAGE
+    range 64 1024
+    default 256
+    help
+        Size of each request slot: the largest API Service message the bridge
+        carries in either direction. Reported to clients as max_message. At
+        least 256 with API storage, whose requests and answers on cf:stm32
+        take up to 256 bytes.
+
+config CRTP_APISERVICE_NOTIFY_BUFFER
+    int "Buffer for forwarded notifications, in bytes"
+    depends on CRTP_APISERVICE
+    range 0 4096
+    default 512
+    help
+        Bytes that hold the NOTIFY messages waiting to be sent to the client,
+        for the endpoints it turned forwarding on for. Each message takes its
+        length plus 3 bytes. When the buffer is full, messages are dropped and
+        the client gets a NOTIFY_LOST event. 512 bytes hold about eight Camera
+        Deck notifications. 0 turns notification forwarding off: SET_NOTIFY
+        then answers ENOSYS.
+
+endmenu
+
+menu "API storage"
+
+config APISERVICE_STORAGE
+    bool "API storage on the cf:stm32 endpoint"
+    default y
+    help
+        Local API Service endpoint cf:stm32, serving the storage
+        contract: scripts of SET and CMD requests kept in the persistent
+        storage and sent to an endpoint, such as the Camera Deck, each time
+        it comes up.
+
+config APISERVICE_STORAGE_MAX_SCRIPT
+    int "Largest script, in bytes of steps"
+    depends on APISERVICE_STORAGE
+    range 16 2048
+    default 1024
+    help
+        Largest steps size of one script, reported as storage.max_script.
+        A script larger than one API Service message is written in chunks,
+        and read in pages; the firmware never holds a whole script in RAM.
+        Must not exceed APISERVICE_STORAGE_BYTES. Clients check it when
+        they record a script.
+
+config APISERVICE_STORAGE_MAX_STEPS
+    int "Most steps in one script"
+    depends on APISERVICE_STORAGE
+    range 1 47
+    default 40
+    help
+        Most steps in one script, reported as storage.max_steps. The results
+        of a run take 2 bytes of RAM per step and script. 47 is the most
+        whose results group fits one 256-byte response.
+
+config APISERVICE_STORAGE_BYTES
+    int "Storage budget, in bytes"
+    depends on APISERVICE_STORAGE
+    range APISERVICE_STORAGE_MAX_SCRIPT 4096
+    default 2048
+    help
+        Bytes of persistent storage all scripts may take, at least
+        APISERVICE_STORAGE_MAX_SCRIPT. A script takes
+        its script_id plus its steps, plus 8 or 9 bytes of kve header and
+        key. The persistent storage is 7 kB, shared with the parameters and
+        the Lighthouse system. While a script is rewritten in chunks, the
+        old and the new script are both stored until the commit: allow for
+        up to APISERVICE_STORAGE_MAX_SCRIPT more bytes then.
+
+config APISERVICE_STORAGE_MAX_SCRIPTS
+    int "Number of scripts"
+    depends on APISERVICE_STORAGE
+    range 1 32
+    default 8
+    help
+        Number of scripts the store holds.
+
+config APISERVICE_STORAGE_POLL_MS
+    int "Readiness poll period, in ms"
+    depends on APISERVICE_STORAGE
+    range 10 10000
+    default 100
+    help
+        How often the store checks whether the endpoints are ready. It runs
+        an endpoint's scripts on the first check that finds it ready after
+        it was not, including the first check after boot.
+
+config APISERVICE_STORAGE_BUSY_RETRY_MS
+    int "Retry period of a step answered busy, in ms"
+    depends on APISERVICE_STORAGE
+    range 10 1000
+    default 100
+    help
+        A step whose endpoint answers BUSY is sent again, unchanged, after
+        this delay: BUSY means the same request will succeed later, for
+        example while the Camera Deck's camera starts.
+
+config APISERVICE_STORAGE_BUSY_TIMEOUT_MS
+    int "Longest busy retrying of one step, in ms"
+    depends on APISERVICE_STORAGE
+    range 0 30000
+    default 3000
+    help
+        A step answered BUSY is retried, but never sent later than this
+        time after its first send; its last answer is then its result, and
+        a BUSY fails the step. 0 turns the retries off.
+
+config APISERVICE_STORAGE_WRITE_TIMEOUT_MS
+    int "Idle time that ends a write session, in ms"
+    depends on APISERVICE_STORAGE
+    range 1000 60000
+    default 10000
+    help
+        A write session (storage.write_begin, write_chunk, write_commit)
+        that gets no request for this long is aborted, and the new script
+        is dropped. Time the store spends running scripts does not count.
+
+endmenu

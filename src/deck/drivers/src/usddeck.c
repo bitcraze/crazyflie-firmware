@@ -1107,8 +1107,14 @@ static const DeckDriver usd_deck = {
     .vid = 0xBC,
     .pid = 0x08,
     .name = "bcUSD",
+#ifdef CONFIG_DECK_USD_USE_ALT_PINS_AND_SPI
+    // SPI3 is on the same pins as UART1
+    .usedGpio = DECK_USING_PA3,
+    .usedPeriph = DECK_USING_PC10 | DECK_USING_PC11,
+#else
     .usedGpio = DECK_USING_IO_4,
     .usedPeriph = DECK_USING_SPI,
+#endif
     .init = usdInit,
     .test = usdTest,
 };

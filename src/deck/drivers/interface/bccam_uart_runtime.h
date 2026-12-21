@@ -1,11 +1,13 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "bccam_uart_frame.h"
 #include "bccam_uart_link.h"
 #include "bccam_uart_rx_collector.h"
+#include "syslink2_apiservice_types.h"
 
 /* true means the complete packet finished local transmission. false means
  * ambiguous completion and forces fail-stop Link Fault; the packet is never
@@ -14,25 +16,46 @@ typedef bool (*bccam_uart_runtime_send_t)(void *context,
                                           const uint8_t *data,
                                           uint32_t length);
 
-#define BCCAM_UART_CONTROL_MAX_SCHEMA_MODULES 4u
-#define BCCAM_UART_CONTROL_SCHEMA_NAMESPACE_MAX_LEN 24u
-#define BCCAM_UART_CONTROL_SCHEMA_CONTRACT_ID_MAX_LEN 48u
+/**
+ * The contracts of the deck's API Service, read by the probe with
+ * meta.contract_count and meta.contract. A deck that declares more,
+ * or a longer namespace, is refused as incompatible: the router needs the
+ * flags of every namespace.
+ */
+#define BCCAM_UART_APISERVICE_MAX_CONTRACTS 8u
+#define BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN 24u
 
+/** What the probe keeps of a contract: its namespace, version and flags. */
 typedef struct {
-  char namespace[BCCAM_UART_CONTROL_SCHEMA_NAMESPACE_MAX_LEN];
-  char contract_id[BCCAM_UART_CONTROL_SCHEMA_CONTRACT_ID_MAX_LEN];
+  char namespace[BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN + 1u];  ///< NUL-terminated.
+  uint8_t namespace_len;
   uint8_t major;
   uint8_t minor;
-} bccam_uart_control_schema_module_t;
+  uint8_t flags;              ///< APISERVICE_CONTRACT_* bits as sent.
+} bccam_uart_apiservice_contract_t;
+
+/** Why the probe refused the deck. */
+typedef enum {
+  BCCAM_UART_APISERVICE_REFUSAL_NONE = 0,
+  /** More contracts than BCCAM_UART_APISERVICE_MAX_CONTRACTS. */
+  BCCAM_UART_APISERVICE_REFUSAL_TOO_MANY_CONTRACTS,
+  /** A namespace longer than BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN. */
+  BCCAM_UART_APISERVICE_REFUSAL_NAMESPACE_TOO_LONG,
+  /** A count or entry that is not as the protocol says, or a namespace twice. */
+  BCCAM_UART_APISERVICE_REFUSAL_MALFORMED,
+  /** The count or an entry was answered ERROR, as by firmware without them. */
+  BCCAM_UART_APISERVICE_REFUSAL_ERROR_ANSWER,
+} bccam_uart_apiservice_refusal_t;
 
 typedef enum {
-  BCCAM_UART_CONTROL_PROBE_WAITING_FOR_LINK = 0,
-  BCCAM_UART_CONTROL_PROBE_WAITING_FOR_CONTROL_SERVICE,
-  BCCAM_UART_CONTROL_PROBE_WAITING_FOR_LOCAL_RX_CREDIT,
-  BCCAM_UART_CONTROL_PROBE_WAITING_FOR_TARGET_TX_CREDIT,
-  BCCAM_UART_CONTROL_PROBE_WAITING_FOR_RESPONSE,
-  BCCAM_UART_CONTROL_PROBE_DONE,
-} bccam_uart_control_probe_phase_t;
+  BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_LINK = 0,
+  BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_APISERVICE,
+  BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_LOCAL_RX_CREDIT,
+  BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_TARGET_TX_CREDIT,
+  BCCAM_UART_APISERVICE_PROBE_WAITING_FOR_RESPONSE,
+  BCCAM_UART_APISERVICE_PROBE_DONE,
+  BCCAM_UART_APISERVICE_PROBE_REFUSED,
+} bccam_uart_apiservice_probe_phase_t;
 
 typedef enum {
   BCCAM_UART_FIRMWARE_STARTUP_WAITING = 0,
@@ -40,6 +63,34 @@ typedef enum {
   BCCAM_UART_FIRMWARE_STARTUP_INCOMPATIBLE,
   BCCAM_UART_FIRMWARE_STARTUP_ABNORMAL,
 } bccam_uart_firmware_startup_result_t;
+
+/**
+ * Hand-over between the API Service task and bcCamUartTask for the API
+ * Service, after the probe. The API Service task only reads and writes this block,
+ * under a short critical section; bcCamUartTask moves frames and grants
+ * between it and the Link in bccam_uart_runtime_step_apiservice_mailbox() and
+ * bccam_uart_runtime_stage_apiservice_rx().
+ */
+typedef struct {
+  /** API Service bound and every contract read, as last published. */
+  bool ready;
+  /** Ready went false and the API Service task has not yet seen it. */
+  bool ready_lost_unobserved;
+  /** bcCamUartTask has left the session (for example while the deck is
+   * reset). Ready is not published again until a new session starts.
+   * Written only by bcCamUartTask. */
+  bool closed;
+  /** Negotiated Link payload MTU, as last published. */
+  uint16_t payload_mtu;
+  /** Receive credit grants not yet given to the Link. */
+  uint8_t grants_pending;
+  /** A frame from the API Service task waits to be given to the Link. */
+  bool tx_full;
+  syslink2_apiservice_frame_t tx_frame;
+  /** A received frame waits to be taken by the API Service task. */
+  bool rx_full;
+  syslink2_apiservice_frame_t rx_frame;
+} bccam_uart_apiservice_mailbox_t;
 
 typedef struct bccam_uart_runtime_t {
   bccam_uart_link_endpoint_t link;
@@ -50,16 +101,27 @@ typedef struct bccam_uart_runtime_t {
   int last_error;
   bool restart_requested;
   uint8_t next_descriptor_ordinal;
-  bool control_service_bound;
-  uint8_t control_service_id;
-  bool control_rx_credit_opened;
-  bool control_request_sent;
-  bool control_probe_done;
-  bool control_rx_release_pending;
-  uint16_t control_rx_malformed;
-  uint8_t control_schema_module_count;
-  bccam_uart_control_schema_module_t
-    control_schema_modules[BCCAM_UART_CONTROL_MAX_SCHEMA_MODULES];
+  bool apiservice_bound;
+  uint8_t apiservice_id;
+  bool apiservice_rx_credit_opened;
+  bool apiservice_request_sent;
+  bool apiservice_probe_done;
+  bool apiservice_rx_release_pending;
+  uint16_t apiservice_rx_malformed;
+  /** The probe sends the count request, then one entry request per contract. */
+  bool apiservice_contract_count_known;
+  /** The count the deck declared. */
+  uint8_t apiservice_contracts_declared;
+  /** Entries read, the next index to ask for. */
+  uint8_t apiservice_contract_count;
+  bccam_uart_apiservice_refusal_t apiservice_refusal;
+  /**
+   * Written by bcCamUartTask while the mailbox is not ready, read by other
+   * tasks under the mailbox lock while it is ready.
+   */
+  bccam_uart_apiservice_contract_t
+    apiservice_contracts[BCCAM_UART_APISERVICE_MAX_CONTRACTS];
+  bccam_uart_apiservice_mailbox_t apiservice_mailbox;
 } bccam_uart_runtime_t;
 
 void bccam_uart_runtime_init(bccam_uart_runtime_t *runtime);
@@ -111,17 +173,17 @@ int bccam_uart_runtime_pump_tx(bccam_uart_runtime_t *runtime,
                                bccam_uart_runtime_send_t send,
                                void *send_context);
 
-int bccam_uart_runtime_step_control_probe(bccam_uart_runtime_t *runtime);
+int bccam_uart_runtime_step_apiservice_probe(bccam_uart_runtime_t *runtime);
 
-bool bccam_uart_runtime_control_probe_done(const bccam_uart_runtime_t *runtime);
+bool bccam_uart_runtime_apiservice_probe_done(const bccam_uart_runtime_t *runtime);
 
-bool bccam_uart_runtime_control_service_bound(const bccam_uart_runtime_t *runtime);
+bool bccam_uart_runtime_apiservice_bound(const bccam_uart_runtime_t *runtime);
 
 /**
  * Check whether this session discovered a compatible Console service.
  *
  * @param runtime Runtime containing the current Link session.
- * @return true when a compatible bitcraze.console service is bound, otherwise
+ * @return true when a compatible console service is bound, otherwise
  *         false. A NULL runtime returns false.
  */
 bool bccam_uart_runtime_console_service_bound(const bccam_uart_runtime_t *runtime);
@@ -129,7 +191,7 @@ bool bccam_uart_runtime_console_service_bound(const bccam_uart_runtime_t *runtim
 /**
  * Make one receive slot available to the bound Console service.
  *
- * Opening an already advertised slot is idempotent. Console and Control own
+ * Opening an already advertised slot is idempotent. Console and API Service own
  * independent receive staging slots, so either service may make progress
  * while the other is stalled.
  *
@@ -182,26 +244,115 @@ int bccam_uart_runtime_take_console_rx(bccam_uart_runtime_t *runtime,
  */
 int bccam_uart_runtime_release_console_rx(bccam_uart_runtime_t *runtime);
 
-uint8_t bccam_uart_runtime_control_service_id(const bccam_uart_runtime_t *runtime);
+uint8_t bccam_uart_runtime_apiservice_id(const bccam_uart_runtime_t *runtime);
 
-bccam_uart_control_probe_phase_t bccam_uart_runtime_control_probe_phase(
+bccam_uart_apiservice_probe_phase_t bccam_uart_runtime_apiservice_probe_phase(
   const bccam_uart_runtime_t *runtime);
 
 bccam_uart_firmware_startup_result_t bccam_uart_runtime_firmware_startup_result(
   const bccam_uart_runtime_t *runtime);
 
-uint8_t bccam_uart_runtime_control_tx_credit(const bccam_uart_runtime_t *runtime);
+/**
+ * Transmit credit of the API Service, 0 when it is not bound.
+ *
+ * Also called from the API Service task. It reads two single-byte fields of the
+ * Link without a lock, which may be one bcCamUartTask step stale.
+ */
+uint8_t bccam_uart_runtime_apiservice_tx_credit(const bccam_uart_runtime_t *runtime);
 
-uint8_t bccam_uart_runtime_control_rx_slots(const bccam_uart_runtime_t *runtime);
+/*
+ * API Service interface used by the API Service task
+ * (syslink2_apiservice_channel). Safe to call from a task other than
+ * bcCamUartTask; none blocks for longer than a short critical section.
+ */
 
-uint8_t bccam_uart_runtime_control_schema_module_count(
+/**
+ * True when the API Service is bound and the probe has read every contract.
+ * After ready has been lost, returns false at least once, also when ready has
+ * come back since.
+ */
+bool bccam_uart_runtime_apiservice_ready(bccam_uart_runtime_t *runtime);
+
+/**
+ * Grant one receive credit to the deck. Kept pending until bcCamUartTask can
+ * give it to the Link. Ignored while not ready.
+ */
+void bccam_uart_runtime_grant_apiservice_rx_credit(bccam_uart_runtime_t *runtime);
+
+/**
+ * Hand a frame over for sending on the API Service.
+ *
+ * The frame is put in the mailbox and sent by bcCamUartTask on a later step,
+ * so the result is not that of bccam_uart_link_send_normal:
+ * BCCAM_UART_OK when the frame was accepted into the mailbox;
+ * BCCAM_UART_ERR_TRANSACTION_BUSY when a frame is already waiting;
+ * BCCAM_UART_ERR_NOT_ACTIVE when not ready;
+ * BCCAM_UART_ERR_PAYLOAD_TOO_LONG when the frame exceeds the Link MTU;
+ * BCCAM_UART_ERR_BAD_ARGUMENT for NULL.
+ */
+int bccam_uart_runtime_send_apiservice(bccam_uart_runtime_t *runtime,
+                                    const syslink2_apiservice_frame_t *frame);
+
+/**
+ * Copy a received API Service frame out of the mailbox. False when there was
+ * none; frame must then not be used. Does not grant receive credit.
+ */
+bool bccam_uart_runtime_take_apiservice_rx(bccam_uart_runtime_t *runtime,
+                                        syslink2_apiservice_frame_t *frame);
+
+/*
+ * bcCamUartTask side of the API Service mailbox.
+ */
+
+/**
+ * Publish ready, and move pending grants and a waiting frame from the mailbox
+ * to the Link. Gives at most one unit to the Link per call. Temporary Link
+ * results keep the grant or frame pending for a later call.
+ */
+int bccam_uart_runtime_step_apiservice_mailbox(bccam_uart_runtime_t *runtime);
+
+/**
+ * End the API Service for the current session at once, for example when
+ * the deck is being reset. Publishes not ready and empties the mailbox; ready
+ * is published again only after a new session has been established.
+ */
+void bccam_uart_runtime_close_apiservice(bccam_uart_runtime_t *runtime);
+
+/**
+ * Move a received API Service frame from the Link to the mailbox, if the mailbox
+ * is empty and the probe is done. Called after every RX event, so that the
+ * frame is in the mailbox before a later credit update is processed.
+ */
+void bccam_uart_runtime_stage_apiservice_rx(bccam_uart_runtime_t *runtime);
+
+uint8_t bccam_uart_runtime_apiservice_rx_slots(const bccam_uart_runtime_t *runtime);
+
+/** Contracts read by the probe, all of them once the probe is done. */
+uint8_t bccam_uart_runtime_apiservice_contract_count(
   const bccam_uart_runtime_t *runtime);
 
-const bccam_uart_control_schema_module_t *
-bccam_uart_runtime_control_schema_module(const bccam_uart_runtime_t *runtime,
-                                         uint8_t index);
+const bccam_uart_apiservice_contract_t *
+bccam_uart_runtime_apiservice_contract(const bccam_uart_runtime_t *runtime,
+                                       uint8_t index);
 
-uint16_t bccam_uart_runtime_get_control_malformed_count(
+/** Why the probe refused the deck, NONE while it has not. */
+bccam_uart_apiservice_refusal_t bccam_uart_runtime_apiservice_refusal(
+  const bccam_uart_runtime_t *runtime);
+
+/** The contract count the deck declared, 0 before the probe read it. */
+uint8_t bccam_uart_runtime_apiservice_contracts_declared(
+  const bccam_uart_runtime_t *runtime);
+
+/**
+ * The flags of the contract at namespace ns[0..length), 0 when there is none.
+ * Callable from any task: false, without flags, while the API Service is not
+ * ready, as the contracts are then not known.
+ */
+bool bccam_uart_runtime_apiservice_namespace_flags(bccam_uart_runtime_t *runtime,
+                                                   const uint8_t *ns, size_t length,
+                                                   uint8_t *flags);
+
+uint16_t bccam_uart_runtime_get_apiservice_malformed_count(
   const bccam_uart_runtime_t *runtime);
 
 bccam_uart_link_state_t bccam_uart_runtime_get_state(const bccam_uart_runtime_t *runtime);
