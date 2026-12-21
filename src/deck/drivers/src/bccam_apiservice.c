@@ -22,6 +22,16 @@
 #include "syslink2_apiservice.h"
 #include "syslink2_apiservice_types.h"
 
+/*
+ * find_contract() hands the router what the probe kept. A shorter ID limit
+ * here would make contracts the store accepts unfindable on the deck, and a
+ * longer namespace would not fit ApiserviceContract.
+ */
+_Static_assert(BCCAM_UART_APISERVICE_CONTRACT_ID_MAX_LEN == APISERVICE_CONTRACT_ID_MAX_LENGTH,
+               "the deck keeps every contract ID the router can look up");
+_Static_assert(BCCAM_UART_APISERVICE_NAMESPACE_MAX_LEN == APISERVICE_CONTRACT_NAMESPACE_MAX_LENGTH,
+               "a namespace the deck keeps fits ApiserviceContract");
+
 /** At most queue + outstanding requests live in the link service. */
 #define BCCAM_APISERVICE_PENDING (SYSLINK2_APISERVICE_REQUEST_QUEUE_LENGTH + 1u)
 
