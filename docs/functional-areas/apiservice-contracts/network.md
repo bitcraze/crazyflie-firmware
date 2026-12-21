@@ -1,20 +1,20 @@
 ---
-title: bitcraze.network contract
+title: network contract
 page_id: apiservice_contract_network
 ---
 
 > **Status: Stable, version 1.0.** See [API Service contracts](index.md) for
 > the conventions and the version rule.
 
-`bitcraze.network` is the device on an IP network: its name and its IPv4
+`network` is the device on an IP network: its name and its IPv4
 configuration. It does not depend on the link that carries the network. The
-link has its own contract, such as [`bitcraze.wifi`](wifi.md), and the link
+link has its own contract, such as [`wifi`](wifi.md), and the link
 brings the network up and down. Services that use the network, such as a
 video stream, are not part of it.
 
 | | |
 |---|---|
-| Contract ID | `bitcraze.network` |
+| Contract ID | `network` |
 | Version | 1.0 |
 | Trusted-write | Yes: `SET` and `CMD` only over USB, see [Trusted-write](index.md#trusted-write) |
 
@@ -44,7 +44,7 @@ IPv6 only.
 | `ipv4.dns` | GET | `bytes` 4 | - | DNS server in use. In auto mode, the first one of the lease. 0.0.0.0 for none, and unless `ipv4.state` is up. |
 
 All settings are staged: a `SET` stores them and checks each value alone, and
-the link's start command, `connect` of `bitcraze.wifi` for WiFi, applies them
+the link's start command, `connect` of `wifi` for WiFi, applies them
 all and checks them together. A `GET` on a setting returns the stored value.
 The status paths, `ipv4.state` and the addresses in use, report what runs.
 
@@ -135,14 +135,14 @@ In server mode also:
 `ipv4.state` is sent with `NOTIFY` when it changes. In auto mode it goes from
 2 back to 1 when the lease is lost, and to 0 when the link goes down.
 
-## Combining with bitcraze.wifi
+## Combining with wifi
 
-On a WiFi device, `connect` of `bitcraze.wifi` applies the settings of both
+On a WiFi device, `connect` of `wifi` applies the settings of both
 contracts. It
 answers `command_rejected`, and changes nothing, when they do not fit
 together:
 
-| `mode` of `bitcraze.wifi` | `ipv4.mode` allowed |
+| `mode` of `wifi` | `ipv4.mode` allowed |
 |---|---|
 | 0 station | auto, static, server, disabled |
 | 1 AP | static, server, disabled |
@@ -155,7 +155,7 @@ together:
 
 ## Message size
 
-An endpoint that implements `bitcraze.network` 1.0 at a namespace of n bytes
+An endpoint that implements `network` 1.0 at a namespace of n bytes
 needs a `max_request` of at least 77 + n bytes, and a `max_response` of at
 least 67 bytes, or 16 + n bytes when n is above 51, see
 [Message size](index.md#message-size):
@@ -172,6 +172,6 @@ least 67 bytes, or 16 + n bytes when n is above 51, see
 | Error | Cause |
 |---|---|
 | `invalid_value` | `SET` of a value outside its range: a hostname that is not one DNS label, an unknown `ipv4.mode`, an address that is not 4 bytes, a prefix length above 30. |
-| `command_rejected` | From the link's start command: settings that are not [valid together](#valid-static-settings), or that do not fit the link, see [Combining with bitcraze.wifi](#combining-with-bitcrazewifi). |
+| `command_rejected` | From the link's start command: settings that are not [valid together](#valid-static-settings), or that do not fit the link, see [Combining with wifi](#combining-with-wifi). |
 | `operation_not_supported` | `SET` on a status path. |
 | `access_denied` | Any `SET` over a link other than USB. Sent by the Crazyflie. |

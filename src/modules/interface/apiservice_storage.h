@@ -29,7 +29,7 @@
 #define APISERVICE_STORAGE_H_
 
 /**
- * The store serves the bitcraze.storage contract under the `storage`
+ * The store serves the storage contract under the `storage`
  * namespace of the local endpoint `cf:stm32` (see
  * docs/functional-areas/apiservice-storage.md). A script is a list of SET and
  * CMD requests for one endpoint, kept in the persistent storage. The store

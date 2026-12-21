@@ -2191,7 +2191,7 @@ static const ApiserviceLocalPath paths[] = {
 
 static ApiserviceLocalModule module = {
   .ns = "storage",
-  .contract = "bitcraze.storage",
+  .contract = "storage",
   .major = CONTRACT_MAJOR,
   .minor = CONTRACT_MINOR,
   // Not trusted-write: camera settings can be stored over the radio. Writing

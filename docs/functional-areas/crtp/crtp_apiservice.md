@@ -4,10 +4,10 @@ page_id: crtp_apiservice
 ---
 
 CRTP port 10 lets a client list the Crazyflie's API Service endpoints and send
-`bitcraze.api` requests to them. An endpoint is a target that serves the
+`api` requests to them. An endpoint is a target that serves the
 API Service protocol, such as the Camera Deck (`deck:bcCam`). Its requests and
 responses (`GET`, `SET`, `CMD`, `OK`, `VALUE`, `ERROR`) are defined by the
-`bitcraze.api` service contract and pass through the Crazyflie unchanged.
+`api` service contract and pass through the Crazyflie unchanged.
 An endpoint can also send unsolicited `NOTIFY` messages when one of its values
 changes. A client that turns forwarding on with `SET_NOTIFY` receives them on
 the tunnel.
@@ -61,7 +61,7 @@ all of these hold:
   the path up to the first `.`, or the whole path if it has none.
 
 `GET` is never refused, and paths under no contract, or under a contract
-without the flag, are open over any link. For example, `bitcraze.wifi` is
+without the flag, are open over any link. For example, `wifi` is
 trusted-write on the Camera Deck: over the radio, `GET wifi.state` works but
 `SET wifi.ssid` and `CMD wifi.scan` are refused.
 
@@ -70,7 +70,7 @@ Crazyradio and BLE, and CPX are not: the Crazyflie cannot tell them apart, and
 none is authenticated. The decision is made in one place,
 `crtpLinkIsTrusted()`.
 
-**The refusal** is a normal `bitcraze.api` answer: status 0 and an `ERROR`
+**The refusal** is a normal `api` answer: status 0 and an `ERROR`
 with the code `access_denied` (`0x0a`), made by the Crazyflie itself. The
 request never reaches the endpoint. Clients act on the code; the detail text
 is not fixed.
@@ -195,7 +195,7 @@ Every channel 2 packet starts with one header byte:
   u8            u8     u8           path, value ...
 ```
 
-Everything after `endpoint_id` is a `bitcraze.api` request (bit 7 of
+Everything after `endpoint_id` is an `api` request (bit 7 of
 `kind` is 0), passed to the endpoint as is. `request_id` is chosen by the
 client; the firmware gives the request another ID on its way to the endpoint
 and puts the client's ID back in the response. The first fragment must hold at
@@ -218,7 +218,7 @@ without an answer.
 - `status = 0` with a body kind in `0xc0..0xff`: an unsolicited message from
   the endpoint, forwarded because the client turned forwarding on. A `NOTIFY`
   (`0xc0`) body is `[0xc0, path_len, path, value TLV]`, as in
-  `bitcraze.api`. It has no request ID. Clients ignore the other kinds.
+  `api`. It has no request ID. Clients ignore the other kinds.
 
 An API Service-level failure, such as an unknown path, arrives as status 0 with an
 `ERROR` body.
@@ -273,7 +273,7 @@ up   ch2  81 <last 18 string bytes>                                 (19 bytes)
 down ch2  80 01 00 80 08
 ```
 
-The same `SET` over the radio, as `bitcraze.wifi` is trusted-write. The
+The same `SET` over the radio, as `wifi` is trusted-write. The
 detail text is the firmware's own:
 
 ```text

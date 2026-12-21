@@ -333,7 +333,7 @@ config CRTP_APISERVICE
     default y
     help
         CRTP port 10 bridge that lets a client list the API Service endpoints,
-        such as the Camera Deck, and send bitcraze.api requests to them.
+        such as the Camera Deck, and send API Service requests to them.
         With no endpoint registered it serves an empty catalog.
 
 config CRTP_APISERVICE_SLOTS
@@ -378,7 +378,7 @@ config APISERVICE_STORAGE
     bool "API storage on the cf:stm32 endpoint"
     default y
     help
-        Local API Service endpoint cf:stm32, serving the bitcraze.storage
+        Local API Service endpoint cf:stm32, serving the storage
         contract: scripts of SET and CMD requests kept in the persistent
         storage and sent to an endpoint, such as the Camera Deck, each time
         it comes up.

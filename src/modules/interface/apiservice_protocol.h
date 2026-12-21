@@ -21,7 +21,7 @@
  * You should have received a copy of the GNU General Public License
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  *
- * apiservice_protocol.h - bitcraze.api message constants for code in the
+ * apiservice_protocol.h - API Service message constants for code in the
  * Crazyflie that builds or reads API Service messages itself.
  */
 
@@ -35,7 +35,7 @@
  * The router only reads the first two bytes of a message. Firmware that
  * serves or originates requests itself, such as the local endpoint, needs the
  * rest of the encoding: the message kinds, value types and error codes of the
- * bitcraze.api protocol (camera-deck-firmware, docs/protocol/common/apiservice.md).
+ * API Service protocol (camera-deck-firmware, docs/protocol/common/apiservice.md).
  */
 
 /** Message kinds, byte 0. */

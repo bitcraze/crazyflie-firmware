@@ -138,14 +138,14 @@ static bool tlvs_valid(const uint8_t *tlvs, uint16_t len) {
 }
 
 static bool is_apiservice_contract(const uint8_t *id, uint8_t len) {
-  static const uint8_t apiservice[] = "bitcraze.api";
+  static const uint8_t apiservice[] = "api";
   return len == sizeof(apiservice) - 1u && memcmp(id, apiservice, len) == 0;
 }
 
-/** Return true when an encoded contract ID names bitcraze.console. */
+/** Return true when an encoded contract ID names the console service. */
 static bool is_console_contract(const uint8_t *id, uint8_t len)
 {
-  static const uint8_t console[] = "bitcraze.console";
+  static const uint8_t console[] = "console";
   return len == sizeof(console) - 1u && memcmp(id, console, len) == 0;
 }
 

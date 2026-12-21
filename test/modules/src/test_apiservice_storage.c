@@ -23,7 +23,7 @@
  */
 
 /**
- * Host tests for API storage (bitcraze.storage on cf:stm32), through the
+ * Host tests for API storage (storage on cf:stm32), through the
  * local endpoint's dispatcher, the real router, fake endpoints and a fake
  * persistent storage.
  *
@@ -792,10 +792,10 @@ void testContractGoldenBytes(void) {
   TEST_ASSERT_EQUAL_UINT8(1u, count[0]);
   const uint8_t index = 0u;
   request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
-  // bitcraze.storage 0.3, not trusted-write.
+  // storage 0.3, not trusted-write.
   const uint8_t expected[] = {
     7u, 's', 't', 'o', 'r', 'a', 'g', 'e',
-    16u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 's', 't', 'o', 'r', 'a', 'g', 'e',
+    7u, 's', 't', 'o', 'r', 'a', 'g', 'e',
     0u, 3u, 0x00,
   };
   assertBytes(expected, sizeof(expected));

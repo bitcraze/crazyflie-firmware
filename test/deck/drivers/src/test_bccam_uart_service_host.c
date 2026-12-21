@@ -153,8 +153,8 @@ static void complete_console_service_link_establishment(void)
                           descriptor_request->bytes[6]);
   const uint8_t descriptor_reply[] = {
     BCCAM_UART_LINK_OP_SERVICE_DESCRIPTOR, descriptor_request->bytes[7], 0,
-    7, BCCAM_UART_CONSOLE_CONTRACT_MAJOR, 0, 16,
-    'b','i','t','c','r','a','z','e','.','c','o','n','s','o','l','e'
+    7, BCCAM_UART_CONSOLE_CONTRACT_MAJOR, 0, 7,
+    'c','o','n','s','o','l','e'
   };
   service_receive_management(descriptor_reply, sizeof(descriptor_reply));
   bccam_uart_service_test_set_console_source_registered(true);
@@ -237,8 +237,8 @@ void testIncompatibleSessionBootNoticeStartsFreshEstablishment(void) {
                           descriptor_request->bytes[6]);
   const uint8_t descriptor_reply[] = {
     BCCAM_UART_LINK_OP_SERVICE_DESCRIPTOR, descriptor_request->bytes[7], 0,
-    7, BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, 16,
-    'b','i','t','c','r','a','z','e','.','c','o','n','t','r','o','l'
+    7, BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, 3,
+    'a','p','i'
   };
   const uint8_t sends_before_incompatible = uart_send_count();
   service_receive_management(descriptor_reply, sizeof(descriptor_reply));

@@ -190,7 +190,7 @@ bool bccam_uart_runtime_apiservice_bound(const bccam_uart_runtime_t *runtime);
  * Check whether this session discovered a compatible Console service.
  *
  * @param runtime Runtime containing the current Link session.
- * @return true when a compatible bitcraze.console service is bound, otherwise
+ * @return true when a compatible console service is bound, otherwise
  *         false. A NULL runtime returns false.
  */
 bool bccam_uart_runtime_console_service_bound(const bccam_uart_runtime_t *runtime);
