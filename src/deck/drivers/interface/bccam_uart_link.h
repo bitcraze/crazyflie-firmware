@@ -11,10 +11,10 @@
 #define BCCAM_UART_NORMAL_MAX_PAYLOAD 256u
 #define BCCAM_UART_SERVICE_LINK_MANAGEMENT 0u
 #define BCCAM_UART_SERVICE_CONTRACT_ID_MAX_LEN 24u
-/** Major version of bitcraze.api bound by the Crazyflie, see
+/** Major version of the api service bound by the Crazyflie, see
  * docs/functional-areas/camera-deck-apiservice.md. */
 #define BCCAM_UART_APISERVICE_CONTRACT_MAJOR 1u
-/** Supported major version of the bitcraze.console service contract. */
+/** Supported major version of the console service contract. */
 #define BCCAM_UART_CONSOLE_CONTRACT_MAJOR 1u
 
 typedef enum bccam_uart_result_t {
@@ -219,7 +219,7 @@ bool bccam_uart_link_apiservice_binding(const bccam_uart_link_endpoint_t *endpoi
  * @param endpoint Link endpoint whose immutable service catalog was queried.
  * @param descriptor Optional output that receives a copy of the discovered
  *                   Console descriptor when a binding exists. May be NULL.
- * @return true when a bitcraze.console service with a supported major version
+ * @return true when a console service with a supported major version
  *         is bound, otherwise false. A NULL endpoint returns false.
  */
 bool bccam_uart_link_console_binding(const bccam_uart_link_endpoint_t *endpoint,

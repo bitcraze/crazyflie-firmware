@@ -3,14 +3,14 @@ title: API storage
 page_id: apiservice_storage
 ---
 
-API storage keeps scripts of `bitcraze.api` requests in the Crazyflie's
+API storage keeps scripts of `api` requests in the Crazyflie's
 persistent storage and sends them to an endpoint each time it comes up. A
 client uses it to make settings stick: for example, a script for the Camera
 Deck (`deck:bcCam`) that sets its exposure is sent every time the deck's link
 comes up, after every boot, without a client connected.
 
 The store is served by the Crazyflie's own [API Service](crtp/crtp_apiservice.md)
-endpoint, `cf:stm32`, under the `bitcraze.storage` contract, version
+endpoint, `cf:stm32`, under the `storage` contract, version
 0.2, mounted at the namespace `storage`. A client reaches it like any other
 endpoint, through the CRTP port 10 tunnel.
 
@@ -46,10 +46,10 @@ ready, and takes requests and returns responses of up to 256 bytes. It serves:
   answers `invalid_value`. With API storage, index 0:
 
   ```text
-  07 "storage" 10 "bitcraze.storage" 00 02 00
+  07 "storage" 07 "storage" 00 02 00
   ```
 
-  `bitcraze.storage` is not trusted-write (`flags` 0), so camera settings
+  `storage` is not trusted-write (`flags` 0), so camera settings
   can be stored over the Crazyradio.
 - the `storage.*` paths below.
 
@@ -71,7 +71,7 @@ Rule: **writing a step under a trusted-write namespace needs a trusted link.
 Everything else is open over any link.** Trusted links and trusted-write
 contracts are described in the
 [API Service](crtp/crtp_apiservice.md#trusted-links-and-protected-contracts):
-only USB is trusted, and the Camera Deck's `bitcraze.wifi` is trusted-write.
+only USB is trusted, and the Camera Deck's `wifi` is trusted-write.
 
 - `storage.write` and `storage.write_chunk` check each step against the
   contract the target mounts at the step's namespace, the path up to its
@@ -434,7 +434,7 @@ this contract version.
 | Budget | `storage.free` and `APISERVICE_STORAGE_BYTES`, 2048 bytes by default | configuration and validation |
 | Number of scripts | `APISERVICE_STORAGE_MAX_SCRIPTS`, 8 by default | configuration and validation |
 | One step | 229 bytes with its `len` in a write session, the room of a `storage.write_chunk`; a `storage.write` is bounded by the message | wire |
-| One value | 255 bytes of data (`u8` length of the `bitcraze.api` TLV) | wire |
+| One value | 255 bytes of data (`u8` length of the `api` TLV) | wire |
 | Steps of one script | 255 (`u8` step index and record count) | wire |
 
 A `storage.write` must also fit the message, see
@@ -479,7 +479,7 @@ a step that hit the guard time, every step to every endpoint fails with
 
 ### Busy steps
 
-By the `bitcraze.api` protocol, `busy` is transient: the same request, sent
+By the `api` protocol, `busy` is transient: the same request, sent
 again unchanged, will succeed. An endpoint can answer it for a path that is
 not up yet, such as the Camera Deck's camera settings right after its link
 comes up. So a step answered `busy`, during a replay or a `storage.run`, is
@@ -594,7 +594,7 @@ power-safe is a separate piece of work, not done here.
 
 A pending script left by a power cut takes room in the persistent storage
 until the next boot of a firmware with this version of the store. A firmware
-with `bitcraze.storage` 0.1 does not know pending values: after a
+with `storage` 0.1 does not know pending values: after a
 downgrade, it keeps one until the persistent storage is reformatted. It
 never reads it as a script.
 

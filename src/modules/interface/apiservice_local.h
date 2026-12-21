@@ -34,7 +34,7 @@
 #include "apiservice.h"
 
 /**
- * The local endpoint `cf:stm32` serves bitcraze.api requests in the
+ * The local endpoint `cf:stm32` serves API Service requests in the
  * Crazyflie firmware itself. It is an ordinary provider for the router: its
  * submit copies the request into a small queue, and the local task answers
  * it. Handlers run in that task, so they may block, for example on an EEPROM
@@ -108,7 +108,7 @@ typedef struct ApiserviceLocalModule ApiserviceLocalModule;
  */
 struct ApiserviceLocalModule {
   const char *ns;                   ///< Caller: namespace, e.g. "storage".
-  const char *contract;             ///< Caller: contract ID, e.g. "bitcraze.storage".
+  const char *contract;             ///< Caller: contract ID, e.g. "storage".
   uint8_t major;                    ///< Caller: contract version.
   uint8_t minor;
   /**

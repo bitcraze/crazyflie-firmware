@@ -120,7 +120,7 @@ void testRuntimeEstablishesThenStreamsCatalogOneDescriptorAtATime(void) {
     flush_operation(&runtime, &writer, &frame));
   TEST_ASSERT_EQUAL_UINT8(1, frame.payload[2]);
   feed_descriptor_for_last_request(&runtime, &frame, 0x91,
-                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "bitcraze.api");
+                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
   TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_bound(&runtime));
   TEST_ASSERT_EQUAL_UINT8(0x91, bccam_uart_runtime_apiservice_id(&runtime));
 }
@@ -137,13 +137,13 @@ void testConsoleFrameRemainsAvailableWhileApiserviceProbeRuns(void) {
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_GET_SERVICE_DESCRIPTOR,
     flush_operation(&runtime, &writer, &frame));
   feed_descriptor_for_last_request(&runtime, &frame, 1,
-                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "bitcraze.api");
+                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_runtime_step_apiservice_probe(&runtime));
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_GET_SERVICE_DESCRIPTOR,
     flush_operation(&runtime, &writer, &frame));
   feed_descriptor_for_last_request(&runtime, &frame, 2, 1, 0,
-                                   "bitcraze.console");
+                                   "console");
   TEST_ASSERT_TRUE(bccam_uart_runtime_console_service_bound(&runtime));
   TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_probe_done(&runtime));
 
@@ -187,13 +187,13 @@ void testConsoleOpensWhenAdvertisedApiserviceVersionIsIncompatible(void) {
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_GET_SERVICE_DESCRIPTOR,
     flush_operation(&runtime, &writer, &frame));
   feed_descriptor_for_last_request(&runtime, &frame, 1,
-                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, "bitcraze.api");
+                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, "api");
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_OK,
     bccam_uart_runtime_step_apiservice_probe(&runtime));
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_GET_SERVICE_DESCRIPTOR,
     flush_operation(&runtime, &writer, &frame));
   feed_descriptor_for_last_request(&runtime, &frame, 2, 1, 0,
-                                   "bitcraze.console");
+                                   "console");
 
   TEST_ASSERT_FALSE(bccam_uart_runtime_apiservice_bound(&runtime));
   TEST_ASSERT_TRUE(bccam_uart_runtime_console_service_bound(&runtime));
@@ -218,7 +218,7 @@ void testIncompatibleApiserviceStopsCleanlyAfterDiscoveryWithoutServiceBurst(voi
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_GET_SERVICE_DESCRIPTOR,
     flush_operation(&runtime, &writer, &frame));
   feed_descriptor_for_last_request(&runtime, &frame, 7,
-                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, "bitcraze.api");
+                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR + 1u, 0, "api");
 
   TEST_ASSERT_EQUAL_INT(BCCAM_UART_FIRMWARE_STARTUP_INCOMPATIBLE,
     bccam_uart_runtime_firmware_startup_result(&runtime));
@@ -246,7 +246,7 @@ void testCreditArrivingBeforeDescriptorIsAppliedToDiscoveredBinding(void) {
   TEST_ASSERT_EQUAL_UINT8(BCCAM_UART_LINK_OP_GET_SERVICE_DESCRIPTOR,
     flush_operation(&runtime, &writer, &frame));
   feed_descriptor_for_last_request(&runtime, &frame, 0x72,
-                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "bitcraze.api");
+                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
   TEST_ASSERT_EQUAL_UINT8(1, bccam_uart_runtime_apiservice_tx_credit(&runtime));
 }
 
@@ -473,7 +473,7 @@ void testBootNoticeTriggersFreshEstablishmentAndInvalidatesBinding(void) {
     bccam_uart_runtime_step_apiservice_probe(&runtime));
   (void)flush_operation(&runtime, &writer, &frame);
   feed_descriptor_for_last_request(&runtime, &frame, 0x66,
-                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "bitcraze.api");
+                                   BCCAM_UART_APISERVICE_CONTRACT_MAJOR, 0, "api");
   TEST_ASSERT_TRUE(bccam_uart_runtime_apiservice_bound(&runtime));
 
   {
@@ -870,9 +870,9 @@ static void answer_count(bccam_uart_runtime_t *runtime, uint8_t count) {
 }
 
 static const uint8_t wifi_entry[] = {
-  0x81, 0x01, 0x21, 22,
+  0x81, 0x01, 0x21, 13,
   4, 'w','i','f','i',
-  13, 'b','i','t','c','r','a','z','e','.','w','i','f','i',
+  4, 'w','i','f','i',
   0, 1, 0x01
 };
 
@@ -923,9 +923,9 @@ void testProbeReadsEveryContractBeforeReady(void) {
   bccam_uart_frame_t request;
   uint8_t flags = 0xff;
   const uint8_t camera_entry[] = {
-    0x81, 0x02, 0x21, 26,
+    0x81, 0x02, 0x21, 17,
     6, 'c','a','m','e','r','a',
-    15, 'b','i','t','c','r','a','z','e','.','c','a','m','e','r','a',
+    6, 'c','a','m','e','r','a',
     1, 2, 0x00
   };
   probing_runtime(&runtime);

@@ -13,7 +13,7 @@ differ, the protocol document is the authority.
 
 ## Scope
 
-In scope, for `bitcraze.api` version 1.0 on the deck:
+In scope, for `api` version 1.0 on the deck:
 
 - the requests `GET`, `SET` and `CMD`, where a `CMD` has zero or one
   argument value,
@@ -54,7 +54,7 @@ from the Crazyflie.
   available to the deck. Freeing the slot and telling the deck always happen
   together.
 - **Bound**: the API Service is bound when the catalog advertises a
-  compatible `bitcraze.api` and the Crazyflie has taken its handle. This
+  compatible `api` and the Crazyflie has taken its handle. This
   is Service Binding in the Common Link.
 - **Ready**: the API Service is bound and the probe has read every contract
   of the deck. User requests are only transmitted while ready.
@@ -1737,7 +1737,7 @@ open.
   session was only reset when the deck had booted again. Ready is published
   again only after a new session.
 - Version: `BCCAM_UART_APISERVICE_CONTRACT_MAJOR` is 1: the Crazyflie binds
-  `bitcraze.api` 1.x. The host tests use the constant for a compatible major
+  `api` 1.x. The host tests use the constant for a compatible major
   and the constant + 1 for an incompatible one.
 - Timeout: `SYSLINK2_APISERVICE_TIMEOUT_MS` is 1000 ms, defined in
   `syslink2_apiservice_request_handling.h`.

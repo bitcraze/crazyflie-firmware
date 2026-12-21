@@ -10,7 +10,7 @@ available after the Crazyflie passes its self-tests and starts the deck
 service.
 
 The `bcCam` driver enumerates the Camera Deck's Common Link service catalog
-and binds a compatible `bitcraze.console` service. It uses the advertised
+and binds a compatible `console` service. It uses the advertised
 service handle rather than assuming a fixed handle or catalog position.
 
 When a client enables `deck:bcCam`, the Crazyflie grants one Common Link

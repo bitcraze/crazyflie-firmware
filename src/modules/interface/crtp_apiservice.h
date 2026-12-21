@@ -24,7 +24,7 @@
  * crtp_apiservice.h - CRTP port 10 bridge to the API Service router.
  *
  * Lets a ground client list the API Service endpoints and tunnel
- * bitcraze.api requests to them. See
+ * API Service requests to them. See
  * docs/functional-areas/crtp/crtp_apiservice.md.
  */
 

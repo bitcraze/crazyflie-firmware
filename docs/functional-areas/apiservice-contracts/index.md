@@ -4,7 +4,7 @@ page_id: apiservice_contracts_index
 ---
 
 A *contract* is a versioned set of paths of the
-`bitcraze.api` service. It says which paths exist, their types, what they mean
+`api` service. It says which paths exist, their types, what they mean
 and how they behave. An endpoint lists the contracts it implements in its
 `meta` namespace, each mounted at a namespace: `GET meta.contract_count`
 gives their number, and `CMD meta.contract <u8 index>` one entry:
@@ -23,9 +23,15 @@ device documents how it implements them.
 
 | Contract | Version | Trusted-write | Scope |
 |---|---|---|---|
-| [`bitcraze.wifi`](wifi.md) | 1.0 | yes | The WiFi link: station and access point, scan, link state |
-| [`bitcraze.network`](network.md) | 1.0 | yes | The device on the network: hostname, IPv4 |
-| [`bitcraze.storage`](../apiservice-storage.md) | 0.2 | no | API storage on the `cf:stm32` endpoint |
+| [`wifi`](wifi.md) | 1.0 | yes | The WiFi link: station and access point, scan, link state |
+| [`network`](network.md) | 1.0 | yes | The device on the network: hostname, IPv4 |
+| [`storage`](../apiservice-storage.md) | 0.2 | no | API storage on the `cf:stm32` endpoint |
+
+By convention, a contract ID of one segment, such as `wifi`, names a contract
+shared by Bitcraze products, as the ones above are. A contract that belongs
+to one product has the product's name as its first segment, such as
+`bcCam.camera` for the WiFi Camera Deck, which the deck documents. A contract
+ID may hold uppercase letters.
 
 ## Versions
 
@@ -42,7 +48,7 @@ that clients must already tolerate, new optional behaviour. Anything else
 major bump. A major of 0 is a contract in development: any change can break
 it, so each minor only matches itself.
 
-This is the version rule of the `bitcraze.api` protocol specification,
+This is the version rule of the `api` protocol specification,
 `docs/protocol/common/apiservice.md` in the camera-deck-firmware repository,
 repeated here.
 
@@ -51,11 +57,11 @@ repeated here.
 A contract does not name a namespace: the endpoint chooses where it mounts
 the contract, and a client takes the namespace from the endpoint's
 `meta.contract` entries. The paths of a contract are written relative
-to that namespace: on an endpoint that mounts `bitcraze.wifi` at `net0`, the
+to that namespace: on an endpoint that mounts `wifi` at `net0`, the
 contract's `ssid` is the path `net0.ssid`.
 
 A contract that refers to a path of another contract names that contract:
-`ipv4.state` of `bitcraze.network`.
+`ipv4.state` of `network`.
 
 ## Trusted-write
 
@@ -103,7 +109,7 @@ namespace: a path `p` of the contract takes n + 1 + the length of `p` bytes
 in a message, the 1 being the dot. An endpoint that implements the contract
 supports at least these sizes for the namespace it mounts it at.
 
-The sizes follow from the `bitcraze.api` message layout:
+The sizes follow from the `api` message layout:
 
 ```text
 GET     3 + full path
@@ -149,7 +155,7 @@ that are safe to repeat.
 
 **Values.**
 
-- Integers are little endian, as everywhere in `bitcraze.api`.
+- Integers are little endian, as everywhere in `api`.
 - An IPv4 address is `bytes` of length 4, in network byte order, the order of
   the dotted notation: 192.168.1.5 is `c0 a8 01 05`. `0.0.0.0` means none.
 - A MAC address or BSSID is `bytes` of length 6, in transmission order.
@@ -157,7 +163,7 @@ that are safe to repeat.
 - An enum is a `u8`. A client must accept values it does not know, and show
   them as unknown.
 
-**Errors.** The contracts use the `bitcraze.api` error codes this way:
+**Errors.** The contracts use the `api` error codes this way:
 
 | Error | Meaning in a contract |
 |---|---|

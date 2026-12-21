@@ -1,20 +1,20 @@
 ---
-title: bitcraze.wifi contract
+title: wifi contract
 page_id: apiservice_contract_wifi
 ---
 
 > **Status: Stable, version 1.0.** See [API Service contracts](index.md) for
 > the conventions and the version rule.
 
-`bitcraze.wifi` is the WiFi link of a device: as a station that joins a
+`wifi` is the WiFi link of a device: as a station that joins a
 network, or as an access point (AP) that other devices join. It covers the
 radio, scanning and the state of the link. The address and the name of the
-device on the network belong to [`bitcraze.network`](network.md), which a
+device on the network belong to [`network`](network.md), which a
 device with WiFi also implements.
 
 | | |
 |---|---|
-| Contract ID | `bitcraze.wifi` |
+| Contract ID | `wifi` |
 | Version | 1.0 |
 | Trusted-write | Yes: `SET` and `CMD` only over USB, see [Trusted-write](index.md#trusted-write) |
 
@@ -25,7 +25,7 @@ at, see [Namespaces and paths](index.md#namespaces-and-paths).
 
 After boot the radio is idle and the device is on no network. A client
 writes the settings, then runs `connect`, which applies the settings of both
-`bitcraze.wifi` and `bitcraze.network` and brings the link and the network up.
+`wifi` and `network` and brings the link and the network up.
 `disconnect` takes them down and leaves the radio idle.
 
 ```text
@@ -33,7 +33,7 @@ SET  ssid       "lab"            stored, nothing runs yet
 SET  password   "secret-pw"      stored
 CMD  connect                     applies wifi and network settings, joins
      ... NOTIFY state = connected
-     ... NOTIFY ipv4.state = up    of bitcraze.network
+     ... NOTIFY ipv4.state = up    of network
 CMD  disconnect                  radio idle
 ```
 
@@ -41,7 +41,7 @@ The Crazyflie keeps these steps in [API storage](../apiservice-storage.md)
 and replays them each time the device comes up, so a device on a Crazyflie
 gets that Crazyflie's network. Nothing is stored in the device. These steps
 are written over USB: the contract is [trusted-write](index.md#trusted-write),
-and so is `bitcraze.network`.
+and so is `network`.
 
 ## Paths
 
@@ -79,7 +79,7 @@ used. `password` is a WPA passphrase: 8 to 63 printable ASCII characters,
 
 ## connect
 
-`connect` applies the settings of `bitcraze.wifi` and `bitcraze.network`
+`connect` applies the settings of `wifi` and `network`
 together, then:
 
 - in station mode, joins `ssid` with `password`, and keeps joining again after
@@ -91,7 +91,7 @@ together, then:
   hidden, and the device chooses how many stations it accepts.
 
 It answers `OK` once this has started; progress is reported on `state`,
-`fail_reason`, and on `ipv4.state` of `bitcraze.network`. `connect` while the
+`fail_reason`, and on `ipv4.state` of `network`. `connect` while the
 link is up, or coming up, takes it down and brings it up again with the
 settings stored now.
 It is safe to repeat, so a stored script may end with it.
@@ -100,8 +100,8 @@ It is safe to repeat, so a stored script may end with it.
 
 - `ssid` is empty, in either mode,
 - in AP mode, `ap_channel` is not one of the channels of `country`,
-- the settings of `bitcraze.network` are not valid together, or not with the
-  mode, see [Combining with bitcraze.wifi](network.md#combining-with-bitcrazewifi).
+- the settings of `network` are not valid together, or not with the
+  mode, see [Combining with wifi](network.md#combining-with-wifi).
 
 It answers `busy` while the radio is not ready yet, after boot.
 
@@ -114,7 +114,7 @@ answers `OK`.
 ## State
 
 `state` is the state of the link only. Whether the device has an address is
-reported by [`bitcraze.network`](network.md).
+reported by [`network`](network.md).
 
 | Value | Name | Station | AP |
 |---|---|---|---|
@@ -143,7 +143,7 @@ a join succeeds. A further failure while retrying only updates
 A device reports a lost network within 5 s of the last sign of the AP, also
 when the AP disappears without telling the device: then `state` goes to 3
 (failed) with `fail_reason` 5 (lost), and `ipv4.state` of
-[`bitcraze.network`](network.md) to 0. On a weak or disturbed link this may
+[`network`](network.md) to 0. On a weak or disturbed link this may
 happen although the AP is still there. `state` then goes back to 2
 (connected) shortly after, with or without a new join, and `ipv4.state` comes
 up again as after a join: a client waits for it, and reads the address again,
@@ -244,7 +244,7 @@ At most 45 bytes. A client must accept, and ignore, bytes after
 device uses: the ones it scans, the ones it joins an AP on, and the ones its
 AP may use. It is one of the codes below: two uppercase letters, ISO 3166-1
 alpha-2 except `EU` and `WW`. Any other value, lowercase included, answers
-`invalid_value`. A device that implements `bitcraze.wifi` 1.0 accepts every
+`invalid_value`. A device that implements `wifi` 1.0 accepts every
 code of the list.
 
 `WW`, the default, stands for the whole world: the channels allowed
@@ -307,7 +307,7 @@ know shows it as it is.
 
 ## Message size
 
-An endpoint that implements `bitcraze.wifi` 1.0 at a namespace of n bytes
+An endpoint that implements `wifi` 1.0 at a namespace of n bytes
 needs a `max_request` of at least 77 + n bytes, and a `max_response` of at
 least 49 bytes, or 17 + n bytes when n is above 32, see
 [Message size](index.md#message-size):
@@ -335,30 +335,30 @@ Each step names the contract of its path. The client puts the path under the
 namespace the endpoint mounts that contract at.
 
 ```text
-bitcraze.wifi     SET  mode       u8 0
-bitcraze.wifi     SET  country    string "SE"
-bitcraze.wifi     SET  ssid       bytes "lab"
-bitcraze.wifi     SET  password   string "secret-pw"   (stored as a secret step)
-bitcraze.network  SET  ipv4.mode  u8 1                 (auto)
-bitcraze.wifi     CMD  connect
+wifi     SET  mode       u8 0
+wifi     SET  country    string "SE"
+wifi     SET  ssid       bytes "lab"
+wifi     SET  password   string "secret-pw"   (stored as a secret step)
+network  SET  ipv4.mode  u8 1                 (auto)
+wifi     CMD  connect
 ```
 
 ## Example: access point with a DHCP server
 
 ```text
-bitcraze.wifi     SET  mode                    u8 1
-bitcraze.wifi     SET  country                 string "SE"
-bitcraze.wifi     SET  ssid                    bytes "device-1a2b3c"
-bitcraze.wifi     SET  password                string "secret-pw"
-bitcraze.network  SET  ipv4.mode               u8 3                (server)
-bitcraze.network  SET  ipv4.static_address     bytes c0 a8 04 01   (192.168.4.1)
-bitcraze.network  SET  ipv4.static_prefix_len  u8 24               (255.255.255.0)
-bitcraze.wifi     CMD  connect
+wifi     SET  mode                    u8 1
+wifi     SET  country                 string "SE"
+wifi     SET  ssid                    bytes "device-1a2b3c"
+wifi     SET  password                string "secret-pw"
+network  SET  ipv4.mode               u8 3                (server)
+network  SET  ipv4.static_address     bytes c0 a8 04 01   (192.168.4.1)
+network  SET  ipv4.static_prefix_len  u8 24               (255.255.255.0)
+wifi     CMD  connect
 ```
 
 The device then answers DHCP requests from the stations that join it. A
 client that sets up an AP for a user should propose these values: the
-`hostname` of `bitcraze.network` as `ssid`, 192.168.4.1/24, and a DHCP
+`hostname` of `network` as `ssid`, 192.168.4.1/24, and a DHCP
 server. A client that sets up a link, in either mode, should ask the user
 for the country rather than keep `WW`, which leaves out channels 12 and 13
 in most countries.

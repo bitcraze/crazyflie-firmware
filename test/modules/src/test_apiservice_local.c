@@ -123,7 +123,7 @@ static ApiserviceLocalModule secureModule;
 static void initSecureModule(void) {
   memset(&secureModule, 0, sizeof(secureModule));
   secureModule.ns = "secure";
-  secureModule.contract = "bitcraze.secure";
+  secureModule.contract = "secure";
   secureModule.major = 0u;
   secureModule.minor = 1u;
   secureModule.flags = APISERVICE_CONTRACT_TRUSTED_WRITE;
@@ -134,7 +134,7 @@ static void initSecureModule(void) {
 static void initTestModule(void) {
   memset(&testModule, 0, sizeof(testModule));
   testModule.ns = "test";
-  testModule.contract = "bitcraze.test";
+  testModule.contract = "test";
   testModule.major = 2u;
   testModule.minor = 3u;
   testModule.paths = testPaths;
@@ -282,7 +282,7 @@ void testContractListsTheContractsInRegistrationOrder(void) {
   request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
   const uint8_t test[] = {
     4u, 't', 'e', 's', 't',
-    13u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 't', 'e', 's', 't',
+    4u, 't', 'e', 's', 't',
     2u, 3u, 0x00,
   };
   assertValue(APISERVICE_TYPE_BYTES, test, sizeof(test));
@@ -291,7 +291,7 @@ void testContractListsTheContractsInRegistrationOrder(void) {
   request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
   const uint8_t secure[] = {
     6u, 's', 'e', 'c', 'u', 'r', 'e',
-    15u, 'b', 'i', 't', 'c', 'r', 'a', 'z', 'e', '.', 's', 'e', 'c', 'u', 'r', 'e',
+    6u, 's', 'e', 'c', 'u', 'r', 'e',
     0u, 1u, APISERVICE_CONTRACT_TRUSTED_WRITE,
   };
   assertValue(APISERVICE_TYPE_BYTES, secure, sizeof(secure));

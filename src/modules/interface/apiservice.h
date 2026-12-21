@@ -32,7 +32,7 @@
 #include <stdint.h>
 
 /**
- * The API Service router gathers every bitcraze.api endpoint in the
+ * The API Service router gathers every API Service endpoint in the
  * Crazyflie, such as the Camera Deck, and routes requests from originators,
  * such as the CRTP API Service bridge, to them.
  *
