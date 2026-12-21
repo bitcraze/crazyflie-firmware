@@ -152,8 +152,10 @@ of the contract after every boot. Settings that must survive a reboot are
 kept by the Crazyflie in [API storage](../apiservice-storage.md) and replayed
 to the target when it comes up. A stored script must therefore only hold
 steps that are safe to repeat. A script can target the contract itself, such
-as `bcCam.camera 1.0`, rather than one endpoint: it is then replayed to the
-endpoint that serves the contract, under the namespace it mounts it at.
+as `bcCam.camera 1.0`, rather than one endpoint: it is then replayed under
+the namespace the endpoint mounts it at, either to the one endpoint that
+serves the contract, such as a deck's Wi-Fi, or to every endpoint that does,
+such as two LED decks.
 
 **Values.**
 

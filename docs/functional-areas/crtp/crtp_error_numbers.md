@@ -46,6 +46,7 @@ different numbers for the same errors.
 | ERANGE  | 34     | Math result not representable |
 | EPROTO  | 71     | Protocol error |
 | EBADMSG | 77     | Bad message |
+| ENOTUNIQ | 80    | Name not unique |
 | ENOSYS  | 88     | Function not implemented |
 | ECONNRESET | 104 | Connection reset by peer |
 | ENOBUFS | 105    | No buffer space available |
