@@ -310,6 +310,9 @@ void systemTask(void *arg)
     DEBUG_PRINT("peerLocalization [FAIL]\n");
   }
 
+  // Freeze also when the self-test failed, so that clients can still connect.
+  consoleSourceFreeze();
+
   //Start the firmware
   if(pass)
   {
@@ -361,7 +364,6 @@ void systemTask(void *arg)
 /* Global system variables */
 void systemStart()
 {
-  consoleSourceFreeze();
   apiserviceEndpointFreeze();
   xSemaphoreGive(canStartMutex);
 #ifndef CONFIG_DEBUG
