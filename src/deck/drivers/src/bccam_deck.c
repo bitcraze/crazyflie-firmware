@@ -305,6 +305,15 @@ static void bcCamResetToFw(void) {
   bccam_uart_service_request_firmware();
 }
 
+static bool bcCamHashStart(const uint32_t vAddr, const uint32_t len) {
+  return bccam_uart_service_hash_start(vAddr, len);
+}
+
+static deckMemoryHashStatus_t bcCamHashResult(
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE]) {
+  return bccam_uart_service_hash_result(sha256);
+}
+
 static const DeckMemDef_t bcCamMemoryDef = {
   .write = bcCamWriteFlash,
   .read = bcCamReadFlash,
@@ -314,6 +323,8 @@ static const DeckMemDef_t bcCamMemoryDef = {
   .id = "qcc",
   .commandResetToBootloader = bcCamResetToBootloader,
   .commandResetToFw = bcCamResetToFw,
+  .hashStart = bcCamHashStart,
+  .hashResult = bcCamHashResult,
 };
 
 // ---------------------------------------------------------------------------

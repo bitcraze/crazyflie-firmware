@@ -64,6 +64,10 @@ bool handleMemWrite(const uint8_t internal_id,
                     const uint32_t mem_addr,
                     const uint8_t write_len,
                     const uint8_t *buffer);
+bool handleMemRead(const uint8_t internal_id,
+                   const uint32_t mem_addr,
+                   const uint8_t read_len,
+                   uint8_t *buffer);
 
 void setUp(void) {
   bccam_uart_service_test_reset();
@@ -118,4 +122,50 @@ void testDeckMemoryImageOffsetZeroReachesQccRomAsAddressZero(void) {
   TEST_ASSERT_EQUAL_HEX8(0, write->bytes[5]);
   TEST_ASSERT_EQUAL_HEX8(0, write->bytes[6]);
   TEST_ASSERT_EQUAL_HEX8(0, write->bytes[7]);
+}
+
+void testDeckMemoryAdvertisesSha256(void) {
+  DeckInfo deck_info = {
+    .driver = driver_bccam_deck,
+  };
+  installed_deck = &deck_info;
+
+  uint8_t info[1 + 0x20];
+  TEST_ASSERT_TRUE(handleMemRead(0, 0, sizeof(info), info));
+
+  // Bit field 2 of deck 0 primary memory: reset to fw, reset to bootloader, SHA-256
+  TEST_ASSERT_EQUAL_HEX8(0x07, info[1 + 1]);
+}
+
+void testDeckMemorySha256CommandReturnsRomHash(void) {
+  DeckInfo deck_info = {
+    .driver = driver_bccam_deck,
+  };
+  installed_deck = &deck_info;
+
+  uint8_t rom_response[4 + DECK_MEMORY_SHA256_SIZE] = { 'O', 'K', 32, 0 };
+  for (uint8_t i = 0; i < DECK_MEMORY_SHA256_SIZE; i++) {
+    rom_response[4 + i] = (uint8_t)(0x40 + i);
+  }
+  bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
+  bccam_bootloader_uart_client_test_queue_rx(rom_response, sizeof(rom_response));
+
+  const uint32_t address = 0;
+  const uint32_t length = 964128;
+  uint8_t range[8];
+  memcpy(&range[0], &address, 4);
+  memcpy(&range[4], &length, 4);
+  const uint8_t command = 0x04;
+  TEST_ASSERT_TRUE(handleMemWrite(0, 0x1000 + 0x08, sizeof(range), range));
+  TEST_ASSERT_TRUE(handleMemWrite(0, 0x1000 + 0x04, 1, &command));
+
+  uint8_t result[0x2C];
+  TEST_ASSERT_TRUE(handleMemRead(0, 0x2000, sizeof(result), result));
+
+  uint32_t result_length;
+  memcpy(&result_length, &result[0x08], 4);
+  TEST_ASSERT_EQUAL_UINT8(DECK_MEMORY_HASH_DONE, result[0]);
+  TEST_ASSERT_EQUAL_UINT32(length, result_length);
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(&rom_response[4], &result[0x0C],
+                                DECK_MEMORY_SHA256_SIZE);
 }

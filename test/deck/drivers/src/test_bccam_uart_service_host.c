@@ -16,6 +16,7 @@
 void bccam_bootloader_uart_client_test_set_uart_in_use(bool in_use);
 void bccam_bootloader_uart_client_test_queue_rx(const uint8_t *bytes,
                                                 uint32_t length);
+void bccam_bootloader_uart_client_test_trace_reset(void);
 
 static const DeckDriver uart1_driver = { .name = "bcLighthouse4" };
 static const DeckInfo uart1_deck = { .driver = &uart1_driver };
@@ -352,6 +353,105 @@ void testFlashWriteRequiresReadyBootloader(void) {
                                                     sizeof(bytes)));
   bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
   TEST_ASSERT_TRUE(bccam_uart_service_test_flash_write_allowed());
+}
+
+void testHashIsIdleBeforeAnyRequest(void) {
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE];
+  TEST_ASSERT_EQUAL_INT(DECK_MEMORY_HASH_IDLE,
+                        bccam_uart_service_hash_result(sha256));
+}
+
+void testHashFailsWhenBootloaderIsNotReady(void) {
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE];
+  TEST_ASSERT_FALSE(bccam_uart_service_hash_start(0, 1024));
+  TEST_ASSERT_EQUAL_INT(DECK_MEMORY_HASH_FAILED,
+                        bccam_uart_service_hash_result(sha256));
+}
+
+void testHashReturnsRomResultWhenBootloaderIsReady(void) {
+  uint8_t response[4 + DECK_MEMORY_SHA256_SIZE] = { 'O', 'K', 32, 0 };
+  for (uint8_t i = 0; i < DECK_MEMORY_SHA256_SIZE; i++) {
+    response[4 + i] = i;
+  }
+  bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
+  bccam_bootloader_uart_client_test_trace_reset();
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  TEST_ASSERT_TRUE(bccam_uart_service_hash_start(0, 1024));
+
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE];
+  TEST_ASSERT_EQUAL_INT(DECK_MEMORY_HASH_DONE,
+                        bccam_uart_service_hash_result(sha256));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(&response[4], sha256, sizeof(sha256));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_ISP_READY,
+                        bccam_uart_service_get_state());
+}
+
+void testHashIsRefusedWhileAnotherIsInProgress(void) {
+  bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
+  bccam_uart_service_test_set_hash_status(DECK_MEMORY_HASH_BUSY);
+
+  TEST_ASSERT_FALSE(bccam_uart_service_hash_start(0, 1024));
+
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE];
+  TEST_ASSERT_EQUAL_INT(DECK_MEMORY_HASH_BUSY,
+                        bccam_uart_service_hash_result(sha256));
+}
+
+void testHashFailsWhenRomRefuses(void) {
+  const uint8_t response[] = { 'F', 'L', 0x01, 0x02 };
+  bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
+  bccam_bootloader_uart_client_test_trace_reset();
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  TEST_ASSERT_FALSE(bccam_uart_service_hash_start(0, 1024));
+
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE];
+  TEST_ASSERT_EQUAL_INT(DECK_MEMORY_HASH_FAILED,
+                        bccam_uart_service_hash_result(sha256));
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_ISP_READY,
+                        bccam_uart_service_get_state());
+}
+
+void testIdleBootloaderIsEnteredAgainWhenKeepAliveFails(void) {
+  bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
+  bccam_bootloader_uart_client_test_trace_reset();
+
+  bccam_uart_service_test_poll_once_at(M2T(600));
+
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_ISP_ENTERING,
+                        bccam_uart_service_get_state());
+}
+
+void testLostBootloaderDuringFlashingLeavesTheBootloader(void) {
+  const uint8_t ok[] = { 'O', 'K' };
+  const uint8_t data[] = { 1, 2, 3, 4 };
+  bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
+  bccam_bootloader_uart_client_test_trace_reset();
+  bccam_bootloader_uart_client_test_queue_rx(ok, sizeof(ok));
+  // The first write erases and buffers the data, the session is in progress
+  TEST_ASSERT_TRUE(bccam_uart_service_write_flash(0, sizeof(data), data, 100000));
+
+  bccam_uart_service_test_poll_once_at(M2T(600));
+
+  TEST_ASSERT_NOT_EQUAL(BCCAM_UART_SERVICE_STATE_ISP_ENTERING,
+                        bccam_uart_service_get_state());
+  TEST_ASSERT_FALSE(bccam_uart_service_state_has_active_bootloader(
+    bccam_uart_service_get_state()));
+  TEST_ASSERT_FALSE(bccam_uart_service_write_flash(sizeof(data), sizeof(data),
+                                                   data, 100000));
+}
+
+void testIdleBootloaderStaysReadyWhenKeepAliveIsAnswered(void) {
+  const uint8_t response[] = { 'O', 'K', 0, 0 };
+  bccam_uart_service_test_set_state(BCCAM_UART_SERVICE_STATE_ISP_READY);
+  bccam_bootloader_uart_client_test_trace_reset();
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  bccam_uart_service_test_poll_once_at(M2T(600));
+
+  TEST_ASSERT_EQUAL_INT(BCCAM_UART_SERVICE_STATE_ISP_READY,
+                        bccam_uart_service_get_state());
 }
 
 void testPollFailureFormattingKeepsLinkDiagnostics(void) {

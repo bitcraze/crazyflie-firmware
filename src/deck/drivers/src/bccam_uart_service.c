@@ -39,6 +39,7 @@ typedef enum {
   BCCAM_UART_REQUEST_RESET_TO_FIRMWARE,
   BCCAM_UART_REQUEST_FLASH_WRITE,
   BCCAM_UART_REQUEST_FLASH_READ,
+  BCCAM_UART_REQUEST_FLASH_HASH,
 } bccam_uart_request_type_t;
 
 typedef struct {
@@ -48,6 +49,7 @@ typedef struct {
   const uint8_t *write_data;
   uint8_t *read_data;
   uint32_t new_fw_size;
+  uint32_t hash_length;
   bool *result_out;
   SemaphoreHandle_t done;
 } bccam_uart_request_t;
@@ -905,6 +907,41 @@ static bool service_read_flash_now(uint32_t mem_addr,
   return result;
 }
 
+// Written by the UART task, read from the memory task. Only one computation at
+// a time, a new one is refused while BUSY, and the hash is only written while
+// the status is BUSY.
+static volatile deckMemoryHashStatus_t hash_status = DECK_MEMORY_HASH_IDLE;
+static uint8_t hash_value[DECK_MEMORY_SHA256_SIZE];
+
+static void publish_hash_status(deckMemoryHashStatus_t status) {
+  // hash_value must be written before the status
+  __asm__ volatile("" ::: "memory");
+  hash_status = status;
+}
+
+static bool service_hash_now(uint32_t mem_addr, uint32_t length) {
+  if (service_state != BCCAM_UART_SERVICE_STATE_ISP_READY) {
+    publish_hash_status(DECK_MEMORY_HASH_FAILED);
+    return false;
+  }
+
+  service_state = BCCAM_UART_SERVICE_STATE_ISP_BUSY;
+  update_service_status_cache();
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE];
+  const bool result =
+    bccam_bootloader_uart_client_flash_sha256(&bootloader_client,
+                                              mem_addr,
+                                              length,
+                                              sha256);
+  if (result) {
+    memcpy(hash_value, sha256, sizeof(hash_value));
+  }
+  publish_hash_status(result ? DECK_MEMORY_HASH_DONE : DECK_MEMORY_HASH_FAILED);
+  service_state = BCCAM_UART_SERVICE_STATE_ISP_READY;
+  update_service_status_cache();
+  return result;
+}
+
 static void complete_request(bccam_uart_request_t *request, bool result) {
   if (request->result_out != NULL) {
     *request->result_out = result;
@@ -936,6 +973,9 @@ static void handle_request(bccam_uart_request_t *request) {
       result = service_read_flash_now(request->address,
                                       request->length,
                                       request->read_data);
+      break;
+    case BCCAM_UART_REQUEST_FLASH_HASH:
+      result = service_hash_now(request->address, request->hash_length);
       break;
   }
 
@@ -1513,6 +1553,20 @@ static void service_poll_once_at(uint32_t now_ticks) {
     if (!enter_bootloader_mode()) {
       enter_fw_resetting();
     }
+  } else if (service_state == BCCAM_UART_SERVICE_STATE_ISP_READY) {
+    if (!bccam_bootloader_uart_client_keep_alive(&bootloader_client,
+                                                 now_ticks)) {
+      if (bccam_bootloader_uart_client_flash_session_active(&bootloader_client)) {
+        // Entering the bootloader again would silently drop the buffered data
+        // of the flash session. Leave the bootloader so that the next writes
+        // fail and the client starts over.
+        DEBUG_PRINT("ROM bootloader lost during flashing\n");
+        enter_fw_resetting();
+      } else {
+        // The ROM bootloader is lost, enter it again
+        service_state = BCCAM_UART_SERVICE_STATE_ISP_ENTERING;
+      }
+    }
   } else if (service_state == BCCAM_UART_SERVICE_STATE_FW_ESTABLISHING ||
              service_state == BCCAM_UART_SERVICE_STATE_FW_ACTIVE ||
              service_state == BCCAM_UART_SERVICE_STATE_FW_INCOMPATIBLE) {
@@ -1657,6 +1711,38 @@ bool bccam_uart_service_write_flash(uint32_t mem_addr,
 #endif
 }
 
+bool bccam_uart_service_hash_start(uint32_t mem_addr, uint32_t length) {
+  if (hash_status == DECK_MEMORY_HASH_BUSY) {
+    // The result of the computation in progress would be reported for this
+    // request
+    return false;
+  }
+  hash_status = DECK_MEMORY_HASH_BUSY;
+#if defined(UNIT_TEST) || defined(UNIT_TEST_MODE)
+  return service_hash_now(mem_addr, length);
+#else
+  const bccam_uart_request_t request = {
+    .type = BCCAM_UART_REQUEST_FLASH_HASH,
+    .address = mem_addr,
+    .hash_length = length,
+  };
+  if (!submit_async_request(&request)) {
+    hash_status = DECK_MEMORY_HASH_FAILED;
+    return false;
+  }
+  return true;
+#endif
+}
+
+deckMemoryHashStatus_t bccam_uart_service_hash_result(
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE]) {
+  const deckMemoryHashStatus_t status = hash_status;
+  if (status == DECK_MEMORY_HASH_DONE && sha256 != NULL) {
+    memcpy(sha256, hash_value, DECK_MEMORY_SHA256_SIZE);
+  }
+  return status;
+}
+
 bool bccam_uart_service_read_flash(uint32_t mem_addr,
                                    uint8_t read_len,
                                    uint8_t *buffer) {
@@ -1713,6 +1799,8 @@ void bccam_uart_service_get_status(bccam_uart_service_status_t *status) {
 #if defined(UNIT_TEST) || defined(UNIT_TEST_MODE)
 void bccam_uart_service_test_reset(void) {
   service_state = BCCAM_UART_SERVICE_STATE_UNINITIALIZED;
+  hash_status = DECK_MEMORY_HASH_IDLE;
+  memset(hash_value, 0, sizeof(hash_value));
   firmware_startup_deadline_tick = 0;
   firmware_startup_reset_count = 0;
   test_rx_post_drain_poll_count = 0;
@@ -1799,6 +1887,14 @@ int bccam_uart_service_test_forward_console(void)
 
 void bccam_uart_service_test_poll_once(void) {
   service_poll_once_at(0);
+}
+
+void bccam_uart_service_test_poll_once_at(uint32_t now_ticks) {
+  service_poll_once_at(now_ticks);
+}
+
+void bccam_uart_service_test_set_hash_status(deckMemoryHashStatus_t status) {
+  hash_status = status;
 }
 
 void bccam_uart_service_test_handle_rx_event(

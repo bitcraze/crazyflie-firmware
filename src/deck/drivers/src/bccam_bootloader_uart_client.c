@@ -24,10 +24,19 @@
 #define ISP_CMD_FLASH_WRITE       0x31
 #define ISP_CMD_FLASH_READ        0x32
 #define ISP_CMD_FLASH_SET_PARA    0x3B
+#define ISP_CMD_FLASH_READ_SHA    0x3D
+#define ISP_SHA256_SIZE           32
+// The ROM leaves the ISP mode after 1 to 2 s without commands
+#define ISP_KEEP_ALIVE_INTERVAL   M2T(500)
+#define ISP_KEEP_ALIVE_TIMEOUT    M2T(100)
 #define ISP_ACK_OK_L              0x4F
 #define ISP_ACK_OK_H              0x4B
 #define ISP_ACK_SCAN_MAX          2048
 #define BCCAM_WRITE_BUF_SIZE      1024
+#define BCCAM_FLASH_SIZE          0x400000
+
+// Time of the last command sent to the ROM bootloader, for the keep alive
+static TickType_t isp_last_command_tick;
 
 static bool tick_has_reached(TickType_t now, TickType_t deadline) {
   return (int32_t)(now - deadline) >= 0;
@@ -80,6 +89,7 @@ void bccam_bootloader_uart_client_test_trace_reset(void) {
   test_rx_head = 0;
   test_rx_tail = 0;
   test_tick = 0;
+  isp_last_command_tick = 0;
   bccam_deck_controller_test_trace_reset();
 }
 
@@ -251,6 +261,8 @@ static void isp_drain_rx(uint32_t timeout_ms) {
 static void isp_send_cmd(uint8_t cmd_id,
                          const uint8_t *payload,
                          uint16_t payload_len) {
+  isp_last_command_tick = bootloader_now_ticks();
+
   uint8_t header[4];
   header[0] = cmd_id;
   header[2] = (uint8_t)(payload_len & 0xFF);
@@ -268,14 +280,14 @@ static void isp_send_cmd(uint8_t cmd_id,
   }
 }
 
-static bool isp_wait_ack(void) {
+static bool isp_wait_ack_with_timeout(uint32_t timeout_ticks) {
   uint8_t prev = 0;
   bool have_prev = false;
   uint32_t scanned = 0;
 
   for (uint32_t i = 0; i < ISP_ACK_SCAN_MAX; i++) {
     uint8_t b;
-    if (!bootloader_uart_recv(&b, ISP_CMD_TIMEOUT)) {
+    if (!bootloader_uart_recv(&b, timeout_ticks)) {
       DEBUG_PRINT("ISP: No ACK after %lu bytes\n", (unsigned long)scanned);
       return false;
     }
@@ -299,6 +311,10 @@ static bool isp_wait_ack(void) {
 
   DEBUG_PRINT("ISP: ACK scan exhausted\n");
   return false;
+}
+
+static bool isp_wait_ack(void) {
+  return isp_wait_ack_with_timeout(ISP_CMD_TIMEOUT);
 }
 
 static bool isp_flash_erase(uint32_t start_addr, uint32_t end_addr) {
@@ -568,4 +584,71 @@ bool bccam_bootloader_uart_client_read_flash(
   }
 
   return isp_flash_read(mem_addr, buffer, read_len);
+}
+
+bool bccam_bootloader_uart_client_keep_alive(
+  bccam_bootloader_uart_client_t *client,
+  uint32_t now) {
+  (void)client;
+  if (!tick_has_reached((TickType_t)now,
+                        isp_last_command_tick + ISP_KEEP_ALIVE_INTERVAL)) {
+    return true;
+  }
+
+  isp_send_cmd(ISP_CMD_GET_BOOTINFO, NULL, 0);
+  if (!isp_wait_ack_with_timeout(ISP_KEEP_ALIVE_TIMEOUT)) {
+    DEBUG_PRINT("ISP: Keep alive failed\n");
+    return false;
+  }
+
+  // Discard the boot info, as when entering the bootloader
+  isp_drain_rx(20);
+  return true;
+}
+
+bool bccam_bootloader_uart_client_flash_session_active(
+  const bccam_bootloader_uart_client_t *client) {
+  return client != NULL &&
+         (client->flash_erased || client->write_buffer_used > 0 ||
+          client->bytes_written > 0);
+}
+
+bool bccam_bootloader_uart_client_flash_sha256(
+  bccam_bootloader_uart_client_t *client,
+  uint32_t mem_addr,
+  uint32_t length,
+  uint8_t sha256[32]) {
+  (void)client;
+  if (sha256 == NULL || length == 0 || mem_addr >= BCCAM_FLASH_SIZE ||
+      length > BCCAM_FLASH_SIZE - mem_addr) {
+    return false;
+  }
+
+  // The ROM computes the SHA-256 of the flash range, about 185 ms per MB
+  uint8_t payload[8];
+  memcpy(&payload[0], &mem_addr, 4);
+  memcpy(&payload[4], &length, 4);
+
+  isp_send_cmd(ISP_CMD_FLASH_READ_SHA, payload, sizeof(payload));
+  if (!isp_wait_ack()) {
+    DEBUG_PRINT("ISP: FLASH_READ_SHA failed\n");
+    // Do not leave a late answer for the next command
+    isp_drain_rx(100);
+    return false;
+  }
+
+  uint8_t len_bytes[2];
+  if (!isp_recv_bytes(len_bytes, sizeof(len_bytes), ISP_CMD_TIMEOUT)) {
+    return false;
+  }
+
+  const uint16_t resp_len =
+    (uint16_t)len_bytes[0] | ((uint16_t)len_bytes[1] << 8);
+  if (resp_len != ISP_SHA256_SIZE) {
+    DEBUG_PRINT("ISP: SHA length mismatch (%u)\n", resp_len);
+    isp_drain_rx(100);
+    return false;
+  }
+
+  return isp_recv_bytes(sha256, ISP_SHA256_SIZE, ISP_CMD_TIMEOUT);
 }

@@ -78,11 +78,37 @@ static const uint32_t DECK_MEMORY_COMMAND_SIZE = 0x20;
 
 static const uint8_t DECK_MEMORY_MASK_SUPPORTS_RESET_TO_FW         = 1;
 static const uint8_t DECK_MEMORY_MASK_SUPPORTS_RESET_TO_BOOTLOADER = 2;
+static const uint8_t DECK_MEMORY_MASK_SUPPORTS_SHA256              = 4;
 
 static const uint8_t DECK_MEMORY_MASK_COMMAND_RESET_TO_FW         = 1;
 static const uint8_t DECK_MEMORY_MASK_COMMAND_RESET_TO_BOOTLOADER = 2;
+static const uint8_t DECK_MEMORY_MASK_COMMAND_SHA256              = 4;
 
 static const uint32_t COMMAND_BITFIELD_ADR = 0x4;
+static const uint32_t COMMAND_HASH_ADDRESS_ADR = 0x8;
+static const uint32_t COMMAND_HASH_LENGTH_ADR = 0xC;
+
+static const uint32_t HASH_RESULT_BASE_ADR = 0x2000;
+#define HASH_RESULT_SIZE 0x40
+
+static const int OFFS_HASH_STATUS = 0x00;
+static const int OFFS_HASH_ADDRESS = 0x04;
+static const int OFFS_HASH_LENGTH = 0x08;
+static const int OFFS_HASH_VALUE = 0x0C;
+
+typedef struct {
+    // Range to hash, written by the client in the command section
+    uint32_t address;
+    uint32_t length;
+
+    // Range of the last started computation
+    uint32_t startedAddress;
+    uint32_t startedLength;
+    bool startFailed;
+} HashRequest;
+
+// One per deck memory, index is deckNr * 2 + selector
+static HashRequest hashRequests[DECK_MAX_COUNT * 2];
 
 
 static uint8_t populateBitfield1(const DeckMemDef_t* memDef) {
@@ -125,6 +151,10 @@ static uint8_t populateBitfield2(const DeckMemDef_t* memDef) {
 
     if (memDef->commandResetToBootloader) {
         result |= DECK_MEMORY_MASK_SUPPORTS_RESET_TO_BOOTLOADER;
+    }
+
+    if (memDef->hashStart && memDef->hashResult) {
+        result |= DECK_MEMORY_MASK_SUPPORTS_SHA256;
     }
 
     return result;
@@ -243,7 +273,72 @@ static bool handleDeckSectionRead(const uint32_t memAddr, const uint8_t readLen,
     return result;
 }
 
-static void handleCommandForDevice(const DeckMemDef_t* memoryDef, const uint32_t adr, const uint8_t value) {
+static void setByteInUint32(uint32_t* target, const uint32_t byteIndex, const uint8_t value) {
+    uint8_t* bytes = (uint8_t*)target;
+    bytes[byteIndex] = value;
+}
+
+static void startHash(const DeckMemDef_t* memoryDef, HashRequest* request) {
+    request->startedAddress = request->address;
+    request->startedLength = request->length;
+    request->startFailed = !memoryDef->hashStart(request->address, request->length);
+}
+
+static void populateHashResult(const DeckMemDef_t* memDef, const HashRequest* request, uint8_t buffer[]) {
+    memset(buffer, 0, HASH_RESULT_SIZE);
+    if (!memDef || !memDef->hashStart || !memDef->hashResult) {
+        return;
+    }
+
+    deckMemoryHashStatus_t status = DECK_MEMORY_HASH_FAILED;
+    if (!request->startFailed) {
+        status = memDef->hashResult(&buffer[OFFS_HASH_VALUE]);
+    }
+    if (status != DECK_MEMORY_HASH_DONE) {
+        memset(&buffer[OFFS_HASH_VALUE], 0, DECK_MEMORY_SHA256_SIZE);
+    }
+
+    buffer[OFFS_HASH_STATUS] = status;
+    memcpy(&buffer[OFFS_HASH_ADDRESS], &request->startedAddress, 4);
+    memcpy(&buffer[OFFS_HASH_LENGTH], &request->startedLength, 4);
+}
+
+static bool handleHashResultSectionRead(const uint32_t memAddr, const uint8_t readLen, uint8_t* buffer, const int nrOfDecks) {
+    memset(buffer, 0, readLen);
+
+    uint32_t index = 0;
+    while (index < readLen) {
+        const uint32_t relAdr = memAddr + index - HASH_RESULT_BASE_ADR;
+        const int memIndex = relAdr / HASH_RESULT_SIZE;
+        const int deckNr = memIndex / 2;
+        if (deckNr >= nrOfDecks) {
+            break;
+        }
+
+        const DeckInfo* info = deckInfo(deckNr);
+        const DeckMemDef_t* memDef = (memIndex % 2 == 0) ? info->driver->memoryDef : info->driver->memoryDefSecondary;
+
+        uint8_t result[HASH_RESULT_SIZE];
+        populateHashResult(memDef, &hashRequests[memIndex], result);
+
+        const uint32_t firstByteToUse = relAdr % HASH_RESULT_SIZE;
+        uint32_t bytesToUse = HASH_RESULT_SIZE - firstByteToUse;
+        if (readLen - index < bytesToUse) {
+            bytesToUse = readLen - index;
+        }
+
+        memcpy(buffer + index, result + firstByteToUse, bytesToUse);
+        index += bytesToUse;
+    }
+
+    return true;
+}
+
+static void handleCommandForDevice(const DeckMemDef_t* memoryDef, HashRequest* hashRequest, const uint32_t adr, const uint8_t value) {
+    if (!memoryDef) {
+        return;
+    }
+
     if (adr < COMMAND_BITFIELD_ADR) {
         if (memoryDef->newFwSizeP) {
             uint8_t* newFwSizePtr = (uint8_t*)memoryDef->newFwSizeP;
@@ -257,24 +352,42 @@ static void handleCommandForDevice(const DeckMemDef_t* memoryDef, const uint32_t
         if (value & DECK_MEMORY_MASK_COMMAND_RESET_TO_BOOTLOADER && memoryDef->commandResetToBootloader) {
             memoryDef->commandResetToBootloader();
         }
+        if (value & DECK_MEMORY_MASK_COMMAND_SHA256 && memoryDef->hashStart && memoryDef->hashResult) {
+            startHash(memoryDef, hashRequest);
+        }
+    }
+    else if (adr >= COMMAND_HASH_ADDRESS_ADR && adr < COMMAND_HASH_ADDRESS_ADR + 4) {
+        setByteInUint32(&hashRequest->address, adr - COMMAND_HASH_ADDRESS_ADR, value);
+    }
+    else if (adr >= COMMAND_HASH_LENGTH_ADR && adr < COMMAND_HASH_LENGTH_ADR + 4) {
+        setByteInUint32(&hashRequest->length, adr - COMMAND_HASH_LENGTH_ADR, value);
     }
 }
 
 static bool handleCommandSectionWrite(const uint32_t memAddr, const uint8_t writeLen, const uint8_t* buffer, const int nrOfDecks) {
-    for (uint32_t i = 0; i < writeLen; i++) {
-        uint32_t adr = memAddr + i;
-        if (adr >= COMMAND_BASE_ADR) {
-            uint32_t relAdr = adr - COMMAND_BASE_ADR;
-            int deckNr = relAdr / (DECK_MEMORY_COMMAND_SIZE * 2);
-            if (deckNr < nrOfDecks) {
-                const DeckInfo* info = deckInfo(deckNr);
+    // Handle the command bit fields after the other data, a command written together with its parameters
+    // uses the new parameters
+    for (int pass = 0; pass < 2; pass++) {
+        const bool handleCommands = (pass == 1);
+        for (uint32_t i = 0; i < writeLen; i++) {
+            uint32_t adr = memAddr + i;
+            if (adr >= COMMAND_BASE_ADR) {
+                uint32_t relAdr = adr - COMMAND_BASE_ADR;
+                int deckNr = relAdr / (DECK_MEMORY_COMMAND_SIZE * 2);
                 uint32_t commandAdr = relAdr % DECK_MEMORY_COMMAND_SIZE;
-                uint32_t selector = (relAdr / DECK_MEMORY_COMMAND_SIZE) % 2;
-                uint8_t value = buffer[i];
-                if (selector == 0) {
-                    handleCommandForDevice(info->driver->memoryDef, commandAdr, value);
-                } else {
-                    handleCommandForDevice(info->driver->memoryDefSecondary, commandAdr, value);
+                if ((commandAdr == COMMAND_BITFIELD_ADR) != handleCommands) {
+                    continue;
+                }
+                if (deckNr < nrOfDecks) {
+                    const DeckInfo* info = deckInfo(deckNr);
+                    uint32_t selector = (relAdr / DECK_MEMORY_COMMAND_SIZE) % 2;
+                    uint8_t value = buffer[i];
+                    HashRequest* hashRequest = &hashRequests[deckNr * 2 + selector];
+                    if (selector == 0) {
+                        handleCommandForDevice(info->driver->memoryDef, hashRequest, commandAdr, value);
+                    } else {
+                        handleCommandForDevice(info->driver->memoryDefSecondary, hashRequest, commandAdr, value);
+                    }
                 }
             }
         }
@@ -312,7 +425,11 @@ TESTABLE_STATIC bool handleMemRead(const uint8_t internal_id, const uint32_t mem
     // and not an important use case to support
     const uint32_t section = memAddr / DECK_MEM_MAX_SIZE;
     if (section == 0) {
-        result = handleInfoSectionRead(memAddr, readLen, buffer, nrOfDecks);
+        if (memAddr >= HASH_RESULT_BASE_ADR) {
+            result = handleHashResultSectionRead(memAddr, readLen, buffer, nrOfDecks);
+        } else {
+            result = handleInfoSectionRead(memAddr, readLen, buffer, nrOfDecks);
+        }
     } else {
         MemSelector selector = (section - 1) % 2;
         int deckNr = (section - 1) / 2;

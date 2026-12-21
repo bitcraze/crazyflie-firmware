@@ -50,6 +50,35 @@ bool bccam_bootloader_uart_client_read_flash(
   uint8_t read_len,
   uint8_t *buffer);
 
+/**
+ * Keep the QCC ROM bootloader in ISP mode, it leaves it after 1 to 2 s without
+ * commands. Call it regularly while the bootloader is idle, it sends a command
+ * when no command has been sent for a while.
+ *
+ * @return false if the ROM bootloader did not answer
+ */
+bool bccam_bootloader_uart_client_keep_alive(
+  bccam_bootloader_uart_client_t *client,
+  uint32_t now);
+
+/**
+ * Whether a flash write session is in progress, data has been erased or
+ * written and the image is not complete.
+ */
+bool bccam_bootloader_uart_client_flash_session_active(
+  const bccam_bootloader_uart_client_t *client);
+
+/**
+ * SHA-256 of length bytes of flash from mem_addr, computed by the QCC ROM
+ * bootloader. The bootloader must have been entered. The range must be within
+ * the 4 MB flash.
+ */
+bool bccam_bootloader_uart_client_flash_sha256(
+  bccam_bootloader_uart_client_t *client,
+  uint32_t mem_addr,
+  uint32_t length,
+  uint8_t sha256[32]);
+
 #if defined(UNIT_TEST) || defined(UNIT_TEST_MODE)
 	typedef enum {
 	  BCCAM_BOOTLOADER_UART_CLIENT_TEST_DECK_BEGIN_BOOT = 0,

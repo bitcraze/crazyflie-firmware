@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "unity.h"
+#include "FreeRTOS.h" // @NO_MODULE
 #include "bccam_bootloader_uart_client.h"
 // @MODULE "bccam_deck_controller.c"
 
@@ -454,4 +455,125 @@ void testFlashReadRejectsLengthMismatch(void) {
   TEST_ASSERT_GREATER_THAN_UINT8(0, count);
   TEST_ASSERT_EQUAL_INT(BCCAM_BOOTLOADER_UART_CLIENT_TEST_UART_DRAIN,
                         trace_entry(count - 1)->event);
+}
+
+void testFlashSha256SendsReadShaCommandAndReturnsHash(void) {
+  uint8_t response[4 + 32] = { 'O', 'K', 32, 0 };
+  for (uint8_t i = 0; i < 32; i++) {
+    response[4 + i] = (uint8_t)(0xA0 + i);
+  }
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  uint8_t sha256[32];
+  memset(sha256, 0, sizeof(sha256));
+  TEST_ASSERT_TRUE(bccam_bootloader_uart_client_flash_sha256(&client,
+                                                             0x1000,
+                                                             0x00012345,
+                                                             sha256));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(&response[4], sha256, sizeof(sha256));
+
+  TEST_ASSERT_EQUAL_UINT32(1, count_isp_command(0x3D));
+  const bccam_bootloader_uart_client_test_trace_entry_t *header =
+    nth_isp_command(0x3D, 0);
+  TEST_ASSERT_EQUAL_UINT32(4, header->length);
+  TEST_ASSERT_EQUAL_UINT8(8, header->bytes[2]);
+  TEST_ASSERT_EQUAL_UINT8(0, header->bytes[3]);
+
+  const uint8_t header_index =
+    find_event_after(BCCAM_BOOTLOADER_UART_CLIENT_TEST_UART_SEND, (uint8_t)-1);
+  const bccam_bootloader_uart_client_test_trace_entry_t *payload =
+    trace_entry(find_event_after(BCCAM_BOOTLOADER_UART_CLIENT_TEST_UART_SEND,
+                                 header_index));
+  const uint8_t expected_payload[] = { 0x00, 0x10, 0x00, 0x00,
+                                       0x45, 0x23, 0x01, 0x00 };
+  TEST_ASSERT_EQUAL_UINT32(sizeof(expected_payload), payload->length);
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(expected_payload, payload->bytes,
+                                sizeof(expected_payload));
+  uint8_t checksum = 8;
+  for (uint8_t i = 0; i < sizeof(expected_payload); i++) {
+    checksum += expected_payload[i];
+  }
+  TEST_ASSERT_EQUAL_UINT8(checksum, header->bytes[1]);
+}
+
+void testFlashSha256RejectsLengthMismatch(void) {
+  const uint8_t response[] = { 'O', 'K', 4, 0, 1, 2, 3, 4 };
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  uint8_t sha256[32];
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_sha256(&client, 0, 16,
+                                                              sha256));
+}
+
+void testFlashSha256FailsOnNack(void) {
+  const uint8_t response[] = { 'F', 'L', 0x01, 0x02 };
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  uint8_t sha256[32];
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_sha256(&client, 0, 16,
+                                                              sha256));
+}
+
+void testFlashSha256RejectsNullBuffer(void) {
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_sha256(&client, 0, 16,
+                                                              NULL));
+  TEST_ASSERT_EQUAL_UINT32(0, count_isp_command(0x3D));
+}
+
+void testKeepAliveIsQuietRightAfterACommand(void) {
+  TEST_ASSERT_TRUE(bccam_bootloader_uart_client_keep_alive(&client, M2T(100)));
+  TEST_ASSERT_EQUAL_UINT32(0, count_isp_command(0x10));
+}
+
+void testKeepAliveSendsBootInfoWhenIdle(void) {
+  const uint8_t response[] = { 'O', 'K', 2, 0, 0x11, 0x22 };
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  TEST_ASSERT_TRUE(bccam_bootloader_uart_client_keep_alive(&client, M2T(600)));
+  TEST_ASSERT_EQUAL_UINT32(1, count_isp_command(0x10));
+}
+
+void testKeepAliveFailsWhenRomDoesNotAnswer(void) {
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_keep_alive(&client, M2T(600)));
+}
+
+void testFlashSha256RejectsInvalidRanges(void) {
+  uint8_t sha256[32];
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_sha256(&client, 0, 0,
+                                                              sha256));
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_sha256(&client, 0,
+                                                              0x400001,
+                                                              sha256));
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_sha256(&client,
+                                                              0x3FFFFF, 2,
+                                                              sha256));
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_sha256(&client,
+                                                              0xFFFFFFF0,
+                                                              0x20,
+                                                              sha256));
+  TEST_ASSERT_EQUAL_UINT32(0, count_isp_command(0x3D));
+}
+
+void testFlashSha256AcceptsTheWholeFlash(void) {
+  uint8_t response[4 + 32] = { 'O', 'K', 32, 0 };
+  bccam_bootloader_uart_client_test_queue_rx(response, sizeof(response));
+
+  uint8_t sha256[32];
+  TEST_ASSERT_TRUE(bccam_bootloader_uart_client_flash_sha256(&client, 0,
+                                                             0x400000,
+                                                             sha256));
+}
+
+void testFlashSessionIsActiveOnlyDuringFlashing(void) {
+  const uint8_t data[4] = { 1, 2, 3, 4 };
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_session_active(&client));
+
+  queue_ok();
+  TEST_ASSERT_TRUE(bccam_bootloader_uart_client_write_flash(&client, 0,
+                                                            sizeof(data), data,
+                                                            100000));
+  TEST_ASSERT_TRUE(bccam_bootloader_uart_client_flash_session_active(&client));
+
+  bccam_bootloader_uart_client_reset_flash_session(&client);
+  TEST_ASSERT_FALSE(bccam_bootloader_uart_client_flash_session_active(&client));
 }

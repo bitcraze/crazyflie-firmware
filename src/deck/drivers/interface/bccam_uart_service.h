@@ -72,6 +72,21 @@ bool bccam_uart_service_read_flash(uint32_t mem_addr,
                                    uint8_t read_len,
                                    uint8_t *buffer);
 
+/**
+ * Start computing the SHA-256 of length bytes of the deck flash from mem_addr,
+ * without blocking. The deck must be in bootloader mode.
+ *
+ * @return true if the computation was queued
+ */
+bool bccam_uart_service_hash_start(uint32_t mem_addr, uint32_t length);
+
+/**
+ * Status of the last computation started with bccam_uart_service_hash_start.
+ * The hash is copied to sha256 when the status is DECK_MEMORY_HASH_DONE.
+ */
+deckMemoryHashStatus_t bccam_uart_service_hash_result(
+  uint8_t sha256[DECK_MEMORY_SHA256_SIZE]);
+
 bool bccam_uart_service_state_has_active_bootloader(
   bccam_uart_service_state_t state);
 
@@ -125,6 +140,8 @@ void bccam_uart_service_test_set_console_source_registered(bool registered);
  */
 int bccam_uart_service_test_forward_console(void);
 void bccam_uart_service_test_poll_once(void);
+void bccam_uart_service_test_poll_once_at(uint32_t now_ticks);
+void bccam_uart_service_test_set_hash_status(deckMemoryHashStatus_t status);
 void bccam_uart_service_test_handle_rx_event(
   const bccam_uart_rx_event_t *event);
 void bccam_uart_service_test_handle_rx_events(

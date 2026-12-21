@@ -233,6 +233,38 @@ typedef uint8_t (deckMemoryProperties)();
  */
 typedef void (deckMemoryCommandCallback)();
 
+#define DECK_MEMORY_SHA256_SIZE 32
+
+typedef enum {
+  DECK_MEMORY_HASH_IDLE = 0,    // No hash computation has been started
+  DECK_MEMORY_HASH_BUSY = 1,    // The hash is being computed
+  DECK_MEMORY_HASH_DONE = 2,    // The hash is available
+  DECK_MEMORY_HASH_FAILED = 3,  // The hash could not be computed
+} deckMemoryHashStatus_t;
+
+/**
+ * @brief Definition of function to start computing the SHA-256 of a part of the deck memory
+ *
+ * The function is called from the memory task and must not block, the hash is computed in the background.
+ * The deck may require to be in bootloader mode to compute the hash.
+ *
+ * @param vAddr: Start address of the data to hash. The start of the firmware is at address 0.
+ * @param len: Number of bytes to hash.
+ *
+ * @return True if the computation was started, false otherwise
+ */
+typedef bool (deckMemoryHashStart)(const uint32_t vAddr, const uint32_t len);
+
+/**
+ * @brief Definition of function to get the result of the last hash computation
+ *
+ * @param sha256: Buffer of DECK_MEMORY_SHA256_SIZE bytes, filled in with the hash when the status is
+ *                DECK_MEMORY_HASH_DONE
+ *
+ * @return The status of the last computation started with deckMemoryHashStart
+ */
+typedef deckMemoryHashStatus_t (deckMemoryHashResult)(uint8_t sha256[DECK_MEMORY_SHA256_SIZE]);
+
 /**
  * @brief This struct defines the firmware required by the deck and the function
  * to use to flash new firmware to the deck.
@@ -262,6 +294,11 @@ typedef struct deckMemDef_s {
   // Optional command callbacks
   deckMemoryCommandCallback* commandResetToFw;
   deckMemoryCommandCallback* commandResetToBootloader;
+
+  // Optional, SHA-256 of the deck memory. Lets a client verify the full content of the memory, for instance
+  // to skip flashing a firmware that is already on the deck. Both functions must be set.
+  deckMemoryHashStart* hashStart;
+  deckMemoryHashResult* hashResult;
 } DeckMemDef_t;
 
 int deckCount(void);
