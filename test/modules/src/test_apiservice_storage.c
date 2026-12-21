@@ -3687,6 +3687,125 @@ void testEveryTargetSessionEndsWhenAnotherEndpointStartsServing(void) {
   TEST_ASSERT_EQUAL_UINT8(0u, getCount());
 }
 
+void testRunOfEveryTargetKeepsAFailureOnALaterEndpoint(void) {
+  otherServesTheCamera("cam", 0u);
+  const Buffer steps = relativeSteps();
+  const Buffer every = everyCameraId();
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+
+  // The Camera Deck, first by catalog ID, takes it; the other deck fails.
+  other.errorOnCall = 1u;
+  other.errorCode = APISERVICE_ERROR_INVALID_VALUE;
+  runScript(every.bytes, every.length);
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT(1u, other.submits);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record otherFailed[] = {{0, otherEndpoint.id, 0, APISERVICE_ERROR_INVALID_VALUE}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, every.bytes, every.length, otherFailed, 1u), length);
+}
+
+/** A script for one endpoint, large enough for a session of several chunks. */
+static uint8_t beginOneTargetSession(Buffer *steps) {
+  fillSteps(steps, 500u);
+  const Buffer one = cameraSettingsId();
+  const uint8_t token = beginWrite(one.bytes, one.length, steps->length);
+  writeChunk(token, 0u, steps->bytes, chunkAt(steps, 0u));
+  assertOk();
+  return token;
+}
+
+void testOneTargetSessionChunkIsAmbiguousWhenASecondDeckServesIt(void) {
+  Buffer steps = {.length = 0};
+  const uint8_t token = beginOneTargetSession(&steps);
+
+  otherServesTheCamera("cam", 0u);
+  const size_t at = chunkAt(&steps, 0u);
+  writeChunk(token, at, &steps.bytes[at], chunkAt(&steps, at));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target ambiguous");
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testOneTargetSessionCommitIsAmbiguousWhenASecondDeckServesIt(void) {
+  Buffer steps = {.length = 0};
+  const uint8_t token = beginOneTargetSession(&steps);
+  size_t at = chunkAt(&steps, 0u);
+  while (at < steps.length) {
+    const size_t length = chunkAt(&steps, at);
+    writeChunk(token, at, &steps.bytes[at], length);
+    assertOk();
+    at += length;
+  }
+
+  otherServesTheCamera("cam", 0u);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target ambiguous");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testMajorZeroContractNeedsTheExactMinor(void) {
+  // The fake Camera Deck serves wifi 0.1.
+  const Buffer steps = relativeSteps();
+  Buffer older = {.length = 0};
+  contractScriptId(&older, "wifi", 0u, 0u, "");
+  writeScript(older.bytes, older.length, &steps);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+
+  Buffer exact = {.length = 0};
+  contractScriptId(&exact, "wifi", 0u, 1u, "");
+  writeScript(exact.bytes, exact.length, &steps);
+  assertOk();
+  runScript(exact.bytes, exact.length);
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  assertSentU8(&cam, 0u, "wifi.auto_exposure_target", 120u);
+
+  // A deck at wifi 0.2 does not serve it.
+  cam.contracts[1].minor = 2u;
+  runScript(exact.bytes, exact.length);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record notFound[] = {{0, 0xff, ENOENT, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, exact.bytes, exact.length, notFound, 1u), length);
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+}
+
+void testReplayRunsEveryThenOneByVersionThenEndpointScripts(void) {
+  Buffer endpointSteps = {.length = 0};
+  setStepU8(&endpointSteps, "camera.d", 0, 4u);
+  Buffer newerSteps = {.length = 0};
+  setStepU8(&newerSteps, "c", 0, 3u);
+  Buffer oneSteps = {.length = 0};
+  setStepU8(&oneSteps, "b", 0, 2u);
+  Buffer everySteps = {.length = 0};
+  setStepU8(&everySteps, "a", 0, 1u);
+  Buffer newer = {.length = 0};
+  contractScriptId(&newer, "bcCam.camera", 1u, 1u, "");
+  const Buffer one = cameraSettingsId();
+  const Buffer every = everyCameraId();
+  // Written in the reverse of the replay order.
+  writeScript(camDefault, sizeof(camDefault), &endpointSteps);
+  assertOk();
+  writeScript(newer.bytes, newer.length, &newerSteps);
+  assertOk();
+  writeScript(one.bytes, one.length, &oneSteps);
+  assertOk();
+  writeScript(every.bytes, every.length, &everySteps);
+  assertOk();
+  boot();
+
+  poll();
+  // Every, then one: 1.0 "settings" before 1.1 "", by version first; then the
+  // endpoint's own script.
+  TEST_ASSERT_EQUAL_UINT(4u, cam.submits);
+  assertSentU8(&cam, 0u, "camera.a", 1u);
+  assertSentU8(&cam, 1u, "camera.b", 2u);
+  assertSentU8(&cam, 2u, "camera.c", 3u);
+  assertSentU8(&cam, 3u, "camera.d", 4u);
+}
+
 void testConsoleLineNamesAnEveryTarget(void) {
   lineCount = 0u;
   apiserviceStorageSetPrintHookForTest(capture);

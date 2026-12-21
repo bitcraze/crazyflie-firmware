@@ -1344,8 +1344,21 @@ static bool isEndpointOf(const scriptId_t *id, const ApiserviceEndpoint *endpoin
 }
 
 /**
- * True when the endpoint is ready and serves the script's contract now, at
- * the same major version and at least its minor version, with *target set.
+ * True when a contract at major.minor serves a request for wantMajor.wantMinor:
+ * the same major and, for a major of 1 or more, at least the minor asked for;
+ * for a major of 0, exactly that minor (see the contracts documentation).
+ */
+static bool versionServes(uint8_t major, uint8_t minor, uint8_t wantMajor, uint8_t wantMinor)
+{
+  if (major != wantMajor) {
+    return false;
+  }
+  return major == 0u ? minor == wantMinor : minor >= wantMinor;
+}
+
+/**
+ * True when the endpoint is ready and serves the script's contract now at a
+ * matching version (versionServes()), with *target set.
  */
 static bool servesContractOf(const scriptId_t *id, ApiserviceEndpoint *endpoint,
                              target_t *target)
@@ -1353,7 +1366,7 @@ static bool servesContractOf(const scriptId_t *id, ApiserviceEndpoint *endpoint,
   ApiserviceContract contract;
   if (!id->isContract || !apiserviceEndpointIsReady(endpoint) ||
       !apiserviceEndpointFindContract(endpoint, id->path, id->pathLength, &contract) ||
-      contract.major != id->major || contract.minor < id->minor ||
+      !versionServes(contract.major, contract.minor, id->major, id->minor) ||
       contract.nsLength < 1u || contract.nsLength > sizeof(target->ns)) {
     return false;
   }
@@ -2194,10 +2207,19 @@ static uint8_t cmdWriteChunk(const ApiserviceLocalValue *argument, ApiserviceLoc
   }
   // The chunk is checked against the targets write_begin found: refuse when
   // they changed since, such as a deck that came back with its contract
-  // mounted at another namespace.
+  // mounted at another namespace. A second endpoint serving the contract of
+  // a script for one is "target ambiguous", as write_commit says. An
+  // endpoint target that is not ready keeps its fingerprint: its chunks are
+  // still taken, and write_commit checks it is online.
   scriptId_t id;
   (void)parseScriptId(session.id, session.idLength, &id, &detail);
   if (targetsFingerprint(&id) != session.targets) {
+    uint32_t targets;
+    const uint8_t online = checkTargetOnline(&id, &targets, reply);
+    if (online != 0u) {
+      endSession(true);
+      return online;
+    }
     return failSession(reply, APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
   }
   const uint8_t check = checkStepsForTargets(&id, steps, length, argument->trusted, reply);

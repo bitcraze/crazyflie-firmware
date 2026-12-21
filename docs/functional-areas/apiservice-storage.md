@@ -119,10 +119,12 @@ The first byte is the target type. Another type is refused
   [storage.write](#storagewrite).
 - `contract_id` is the contract's ID, 1 to 24 printable ASCII bytes, such as
   `bcCam.camera`, and `major`, `minor` its version, one byte each. An
-  endpoint serves the script when it declares that contract at the same
-  major version and at least that minor version: a script for
+  endpoint serves the script when it declares that contract at a version
+  that serves the request, see
+  [Versions](apiservice-contracts/index.md#versions): the same major and at
+  least that minor, or exactly that minor for a major of 0. A script for
   `bcCam.camera 1.0` goes to a deck with `bcCam.camera 1.2`, not to one with
-  `bcCam.camera 2.0`. The steps' paths are relative to the contract: at run
+  `bcCam.camera 2.0`, and a script for `foo 0.1` not to one with `foo 0.2`. The steps' paths are relative to the contract: at run
   time, the namespace the endpoint mounts the contract at and a `.` go
   before each path, see [Steps](#steps). A contract target never reaches
   `cf:stm32`.
@@ -437,7 +439,9 @@ size`, `truncated step`, the step errors of `storage.write`,
 protected step over an untrusted link, see [Trusted links](#trusted-links);
 `command_rejected` (`target not online`) when the targets are no longer the
 ones `storage.write_begin` found, such as another endpoint that now serves
-the contract, or one that mounts it at another namespace;
+the contract, or one that mounts it at another namespace, or
+`command_rejected` (`target ambiguous`) when the change is a second endpoint
+serving the contract of a script for one endpoint;
 `internal_error` when the persistent storage fails to write. Each chunk is
 checked against the targets, as `storage.write` checks its steps.
 
@@ -551,7 +555,9 @@ A script for every endpoint runs on each endpoint that serves its contract,
 as each one comes up. A script for one endpoint runs on the endpoint that
 comes up only when no other ready endpoint serves its contract; otherwise it
 is not run, its steps get `ENOTUNIQ` and the console says so. When two such
-decks come up in the same check, neither gets it. When a second one comes up
+decks come up in the same check, neither gets it. Only a deck coming up
+replays: when one of two such decks goes away, the other one gets the script
+the next time it comes up, or with `storage.run`. When a second one comes up
 later, the first one keeps what it got, and the second one gets nothing: a
 script for one endpoint never goes to two, but which one gets it can depend
 on which comes up first. Use an endpoint target for a given deck.
