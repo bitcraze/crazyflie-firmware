@@ -534,16 +534,18 @@ budget are kept, see [Budget](#budget).
 The store checks every endpoint's readiness every
 `APISERVICE_STORAGE_POLL_MS`. When an endpoint goes from not ready to ready,
 including the first check after boot, it runs that endpoint's scripts: the
-scripts for its path, then the scripts for the contracts it serves at a
-matching version. The order is:
+scripts for the contracts it serves at a matching version, then the scripts
+for its path. The broadest scope runs first, so a script for one deck can
+change a setting that a script for its contract set, much as a narrower CSS
+rule wins over a broader one. The order is:
 
 1. for one endpoint path, the default script first, then the named scripts in
    byte order of their names;
 2. for one contract, by major then minor version, then as above;
-3. by target type: endpoint targets, then contract targets for one endpoint,
-   then for every endpoint; across endpoints and contracts (`storage.list`
-   and running every script), by endpoint path or contract ID in byte order,
-   then as above.
+3. by target type: contract targets for every endpoint, then contract targets
+   for one endpoint, then endpoint targets; across endpoints and contracts
+   (`storage.list` and running every script), by endpoint path or contract ID
+   in byte order, then as above.
 
 A script for every endpoint runs on each endpoint that serves its contract,
 as each one comes up. A script for one endpoint runs on the endpoint that

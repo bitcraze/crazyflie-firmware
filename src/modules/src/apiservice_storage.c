@@ -618,8 +618,25 @@ static void slotScriptId(const slot_t *slot, scriptId_t *id)
 }
 
 /**
- * Replay order: by target type (endpoint targets, then contract targets for
- * one endpoint, then for every endpoint); then the endpoint path or the
+ * The rank of a target type in replay order: the broadest scope first, so
+ * that a narrower one can change what it set. Contract targets for every
+ * endpoint, then for one endpoint, then endpoint targets.
+ */
+static uint8_t typeRank(uint8_t type)
+{
+  switch (type) {
+  case TARGET_CONTRACT_EVERY:
+    return 0u;
+  case TARGET_CONTRACT_ONE:
+    return 1u;
+  default:
+    return 2u;
+  }
+}
+
+/**
+ * Replay order: by target type (contract targets for every endpoint, then for
+ * one endpoint, then endpoint targets); then the endpoint path or the
  * contract ID, the contract version, and the name.
  */
 static int compareSlots(const slot_t *a, const slot_t *b)
@@ -629,7 +646,7 @@ static int compareSlots(const slot_t *a, const slot_t *b)
   slotScriptId(a, &idA);
   slotScriptId(b, &idB);
   if (idA.type != idB.type) {
-    return idA.type < idB.type ? -1 : 1;
+    return typeRank(idA.type) < typeRank(idB.type) ? -1 : 1;
   }
   const int byPath = compareBytes(idA.path, idA.pathLength, idB.path, idB.pathLength);
   if (byPath != 0) {
@@ -1668,7 +1685,7 @@ static void runSlot(slot_t *slot)
 
 /**
  * Run every script of one endpoint that just came up, in replay order: the
- * scripts for its path, then the scripts for the contracts it serves. A
+ * scripts for the contracts it serves, then the scripts for its path. A
  * script for one endpoint is not run when another ready endpoint serves its
  * contract too: its results then say ENOTUNIQ. When both come up in the same
  * poll, neither gets it.

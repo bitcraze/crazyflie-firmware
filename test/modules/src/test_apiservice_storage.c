@@ -3415,15 +3415,15 @@ void testCommitIsRefusedWhenTheContractFlagsChangedDuringTheSession(void) {
   TEST_ASSERT_EQUAL_UINT8(0u, getCount());
 }
 
-void testEndpointScriptsReplayBeforeContractScripts(void) {
+void testContractScriptsReplayBeforeEndpointScripts(void) {
   Buffer contractSteps = {.length = 0};
-  setStepU8(&contractSteps, "second", 0, 2u);
+  setStepU8(&contractSteps, "first", 0, 1u);
   Buffer endpointSteps = {.length = 0};
-  setStepU8(&endpointSteps, "camera.first", 0, 1u);
+  setStepU8(&endpointSteps, "camera.second", 0, 2u);
   const Buffer id = cameraSettingsId();
-  writeScript(id.bytes, id.length, &contractSteps);
-  assertOk();
   writeScript(camDefault, sizeof(camDefault), &endpointSteps);
+  assertOk();
+  writeScript(id.bytes, id.length, &contractSteps);
   assertOk();
   boot();
 
@@ -3435,8 +3435,8 @@ void testEndpointScriptsReplayBeforeContractScripts(void) {
   request(APISERVICE_KIND_CMD, "storage.list", -1, NULL, 0u);
   size_t length;
   const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
-  TEST_ASSERT_EQUAL_HEX8_ARRAY(camDefault, data, sizeof(camDefault));
-  TEST_ASSERT_EQUAL_HEX8_ARRAY(id.bytes, &data[sizeof(camDefault) + 6u], id.length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(id.bytes, data, id.length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(camDefault, &data[id.length + 6u], sizeof(camDefault));
 }
 
 void testRunContractScriptWithoutAnEndpointIsNotFound(void) {
@@ -3502,7 +3502,7 @@ static Buffer everyCameraId(void) {
   return id;
 }
 
-void testEveryTargetIsListedAfterTheOthers(void) {
+void testEveryTargetIsListedBeforeTheOthers(void) {
   const Buffer steps = relativeSteps();
   const Buffer every = everyCameraId();
   const Buffer one = cameraSettingsId();
@@ -3517,14 +3517,14 @@ void testEveryTargetIsListedAfterTheOthers(void) {
   request(APISERVICE_KIND_CMD, "storage.list", -1, NULL, 0u);
   size_t length;
   const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
-  // Each entry is its script_id and 6 bytes: by type, endpoint first.
+  // Each entry is its script_id and 6 bytes: every, then one, then endpoint.
   size_t at = 0u;
-  TEST_ASSERT_EQUAL_HEX8_ARRAY(camDefault, &data[at], sizeof(camDefault));
-  at += sizeof(camDefault) + 6u;
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(every.bytes, &data[at], every.length);
+  at += every.length + 6u;
   TEST_ASSERT_EQUAL_HEX8_ARRAY(one.bytes, &data[at], one.length);
   at += one.length + 6u;
-  TEST_ASSERT_EQUAL_HEX8_ARRAY(every.bytes, &data[at], every.length);
-  TEST_ASSERT_EQUAL_UINT(at + every.length + 6u, length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(camDefault, &data[at], sizeof(camDefault));
+  TEST_ASSERT_EQUAL_UINT(at + sizeof(camDefault) + 6u, length);
 }
 
 void testOneTargetIsRefusedWhileSeveralServeIt(void) {
