@@ -87,6 +87,12 @@ bool bccam_uart_service_read_flash(uint32_t address, uint8_t length,
                                    uint8_t *data) {
   (void)address; (void)length; (void)data; return true;
 }
+bool bccam_uart_service_hash_start(uint32_t address, uint32_t length) {
+  (void)address; (void)length; return true;
+}
+deckMemoryHashStatus_t bccam_uart_service_hash_result(uint8_t *sha256) {
+  (void)sha256; return DECK_MEMORY_HASH_IDLE;
+}
 
 void setUp(void) {
   memset(&deck_info, 0, sizeof(deck_info));
