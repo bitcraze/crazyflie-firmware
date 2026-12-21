@@ -39,10 +39,10 @@ bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t lengt
   *flags = length == 4u && memcmp(ns, "wifi", 4u) == 0 ? 0x01u : 0u;
   return runtime_ready;
 }
-/* bitcraze.wifi 0.1 at wifi, trusted-write. Known while ready. */
+/* wifi 0.1 at wifi, trusted-write. Known while ready. */
 bool syslink2_apiservice_channel_find_contract(const uint8_t *id, size_t length,
                                                bccam_uart_apiservice_contract_t *contract) {
-  if (!runtime_ready || length != 13u || memcmp(id, "bitcraze.wifi", 13u) != 0) {
+  if (!runtime_ready || length != 4u || memcmp(id, "wifi", 4u) != 0) {
     return false;
   }
   memset(contract, 0, sizeof(*contract));
@@ -174,10 +174,10 @@ void testRegistersDeckPathWithLinkLimits(void) {
 
 void testFindsTheDecksContractsWhileReady(void) {
   ApiserviceContract contract;
-  const uint8_t *wifi = (const uint8_t *)"bitcraze.wifi";
-  TEST_ASSERT_FALSE(apiserviceEndpointFindContract(ep, wifi, 13u, &contract));
+  const uint8_t *wifi = (const uint8_t *)"wifi";
+  TEST_ASSERT_FALSE(apiserviceEndpointFindContract(ep, wifi, 4u, &contract));
   runtime_ready = true;
-  TEST_ASSERT_TRUE(apiserviceEndpointFindContract(ep, wifi, 13u, &contract));
+  TEST_ASSERT_TRUE(apiserviceEndpointFindContract(ep, wifi, 4u, &contract));
   TEST_ASSERT_EQUAL_UINT8(4u, contract.nsLength);
   TEST_ASSERT_EQUAL_MEMORY("wifi", contract.ns, 4u);
   TEST_ASSERT_EQUAL_UINT8(0u, contract.major);

@@ -481,7 +481,7 @@ path, a contract ID or a name longer than it takes, steps larger than its
 for `cf:stm32`, a second copy of a
 script_id, and a script in a slot beyond its number of scripts. After a
 downgrade, such a script written by a newer firmware is lost: a firmware
-with `bitcraze.storage` 0.2 or older deletes every contract target. The budget and
+with `storage` 0.2 or older deletes every contract target. The budget and
 the message size are not checked at boot: scripts that take more than the
 budget are kept, see [Budget](#budget).
 

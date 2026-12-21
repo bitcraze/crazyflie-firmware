@@ -371,7 +371,7 @@ static const ApiserviceEndpointOps fakeOps = {
 
 /** The fake Camera Deck's contracts. */
 static const FakeContract cameraContract = {"bcCam.camera", "camera", 1u, 2u, 0u};
-static const FakeContract wifiContract = {"bitcraze.wifi", "wifi", 0u, 1u,
+static const FakeContract wifiContract = {"wifi", "wifi", 0u, 1u,
                                           APISERVICE_CONTRACT_TRUSTED_WRITE};
 
 static void initEndpoint(ApiserviceEndpoint *endpoint, const char *path, FakeProvider *fake) {
@@ -3275,7 +3275,7 @@ void testContractScriptDoesNotReplayToAnOlderMinor(void) {
 void testContractNotServedIsNotOnlineButDeletes(void) {
   const Buffer steps = relativeSteps();
   Buffer unknown = {.length = 0};
-  contractScriptId(&unknown, "bitcraze.nothing", 0u, 1u, "");
+  contractScriptId(&unknown, "nothing", 0u, 1u, "");
   writeScript(unknown.bytes, unknown.length, &steps);
   assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
 
@@ -3312,7 +3312,7 @@ void testContractStepMustFitWithItsNamespace(void) {
 
 void testUntrustedWriteForATrustedWriteContractIsDenied(void) {
   Buffer wifi = {.length = 0};
-  contractScriptId(&wifi, "bitcraze.wifi", 0u, 1u, "");
+  contractScriptId(&wifi, "wifi", 0u, 1u, "");
   Buffer steps = {.length = 0};
   setStepU8(&steps, "channel", 0, 6u);
   requestTrusted = false;
@@ -3330,7 +3330,7 @@ void testUntrustedWriteForATrustedWriteContractIsDenied(void) {
 
 void testUntrustedChunkForATrustedWriteContractEndsTheSession(void) {
   Buffer wifi = {.length = 0};
-  contractScriptId(&wifi, "bitcraze.wifi", 0u, 1u, "");
+  contractScriptId(&wifi, "wifi", 0u, 1u, "");
   Buffer steps = {.length = 0};
   setStepU8(&steps, "channel", 0, 6u);
   requestTrusted = false;

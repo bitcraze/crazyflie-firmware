@@ -32,7 +32,7 @@ bool bccam_uart_runtime_apiservice_find_contract(bccam_uart_runtime_t *r,
                                                  const uint8_t *id, size_t length,
                                                  bccam_uart_apiservice_contract_t *contract) {
   seen_runtime = r;
-  if (!fake_ready || length != 13u || memcmp(id, "bitcraze.wifi", 13u) != 0) {
+  if (!fake_ready || length != 4u || memcmp(id, "wifi", 4u) != 0) {
     return false;
   }
   memset(contract, 0, sizeof(*contract));
@@ -101,10 +101,10 @@ void testNamespaceFlagsArePassedOnWithStoredRuntime(void) {
 void testFindContractIsPassedOnWithStoredRuntime(void) {
   bccam_uart_apiservice_contract_t contract;
   TEST_ASSERT_FALSE(syslink2_apiservice_channel_find_contract(
-    (const uint8_t *)"bitcraze.wifi", 13u, &contract));
+    (const uint8_t *)"wifi", 4u, &contract));
   fake_ready = true;
   TEST_ASSERT_TRUE(syslink2_apiservice_channel_find_contract(
-    (const uint8_t *)"bitcraze.wifi", 13u, &contract));
+    (const uint8_t *)"wifi", 4u, &contract));
   TEST_ASSERT_EQUAL_STRING("wifi", contract.namespace);
   TEST_ASSERT_EQUAL_PTR(&runtime, seen_runtime);
 }
