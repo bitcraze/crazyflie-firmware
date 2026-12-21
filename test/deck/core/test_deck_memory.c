@@ -33,6 +33,24 @@ bool mockWrite(const uint32_t vAddr, const uint8_t len, const uint8_t* buffer, c
 bool command_isCalled;
 void mockCommand() {command_isCalled = true;}
 
+bool hashStart_isCalled;
+uint32_t hashStart_vAddr;
+uint32_t hashStart_len;
+bool hashStart_result;
+bool mockHashStart(const uint32_t vAddr, const uint32_t len) {
+    hashStart_isCalled = true;
+    hashStart_vAddr = vAddr;
+    hashStart_len = len;
+    return hashStart_result;
+}
+
+deckMemoryHashStatus_t hashResult_status;
+uint8_t hashResult_value[DECK_MEMORY_SHA256_SIZE];
+deckMemoryHashStatus_t mockHashResult(uint8_t sha256[DECK_MEMORY_SHA256_SIZE]) {
+    memcpy(sha256, hashResult_value, DECK_MEMORY_SHA256_SIZE);
+    return hashResult_status;
+}
+
 
 char* stockName = "A name";
 DeckMemDef_t stockPrimaryMemDef;
@@ -86,12 +104,27 @@ const uint8_t MASK_BOOTLOADER_ACTIVE             = 64;
 // Bit field 2
 const uint8_t MASK_RESET_TO_FW_SUPPORTED         = 1;
 const uint8_t MASK_RESET_TO_BOOTLOADER_SUPPORTED = 2;
+const uint8_t MASK_SHA256_SUPPORTED              = 4;
 
 // Commands
 const uint8_t MASK_RESET_TO_FW         = 1;
 const uint8_t MASK_RESET_TO_BOOTLOADER = 2;
+const uint8_t MASK_SHA256              = 4;
 
 const uint32_t COMMAND_ADR = 4;
+const uint32_t HASH_ADDRESS_ADR = 8;
+const uint32_t HASH_LENGTH_ADR = 12;
+
+#define HASH_RESULT_START 0x2000
+#define SIZE_ONE_HASH_RESULT 0x40
+#define DECK_0_HASH_PRIMARY   (HASH_RESULT_START + 0 * SIZE_ONE_HASH_RESULT)
+#define DECK_0_HASH_SECONDARY (HASH_RESULT_START + 1 * SIZE_ONE_HASH_RESULT)
+#define DECK_1_HASH_PRIMARY   (HASH_RESULT_START + 2 * SIZE_ONE_HASH_RESULT)
+
+#define HASH_OFFS_STATUS  0x00
+#define HASH_OFFS_ADDRESS 0x04
+#define HASH_OFFS_LENGTH  0x08
+#define HASH_OFFS_VALUE   0x0C
 
 void setUp() {
     memset(buffer, 0, BUF_SIZE);
@@ -127,6 +160,27 @@ void setUp() {
     write_memDef = 0;
 
     command_isCalled = false;
+
+    hashStart_isCalled = false;
+    hashStart_vAddr = 0;
+    hashStart_len = 0;
+    hashStart_result = true;
+    hashResult_status = DECK_MEMORY_HASH_IDLE;
+    for (int i = 0; i < DECK_MEMORY_SHA256_SIZE; i++) {
+        hashResult_value[i] = 0x80 + i;
+    }
+}
+
+static void requestHash(uint32_t commandAdr, uint32_t address, uint32_t length) {
+    uint8_t range[8];
+    memcpy(&range[0], &address, 4);
+    memcpy(&range[4], &length, 4);
+    uint8_t command = MASK_SHA256;
+
+    deckCount_ExpectAndReturn(2);
+    handleMemWrite(0, commandAdr + HASH_ADDRESS_ADR, sizeof(range), range);
+    deckCount_ExpectAndReturn(2);
+    handleMemWrite(0, commandAdr + COMMAND_ADR, 1, &command);
 }
 
 void testFirstByteOfInfoIsVersion() {
@@ -716,4 +770,257 @@ void testWriteToNonExistingDeck() {
     // Assert
     TEST_ASSERT_FALSE(write_isCalled);
     TEST_ASSERT_FALSE(actual);
+}
+
+void testOneDeckPrimaryBitFieldSupportsSha256() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+
+    deckCount_ExpectAndReturn(1);
+    deckInfo_ExpectAndReturn(0, &stockInfo);
+
+    // Test
+    handleMemRead(0, 0, BUF_SIZE, buffer);
+
+    // Assert
+    TEST_ASSERT_EQUAL_UINT8(MASK_SHA256_SUPPORTED, buffer[DECK_0_INFO_PRIMARY + 1]);
+}
+
+void testSha256NotSupportedWithoutResultFunction() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+
+    deckCount_ExpectAndReturn(1);
+    deckInfo_ExpectAndReturn(0, &stockInfo);
+
+    // Test
+    handleMemRead(0, 0, BUF_SIZE, buffer);
+
+    // Assert
+    TEST_ASSERT_EQUAL_UINT8(0, buffer[DECK_0_INFO_PRIMARY + 1]);
+}
+
+void testSha256CommandStartsHashWithWrittenRange() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+
+    // Test
+    requestHash(DECK_0_CMD_PRIMARY, 0x12345678, 964128);
+
+    // Assert
+    TEST_ASSERT_TRUE(hashStart_isCalled);
+    TEST_ASSERT_EQUAL_UINT32(0x12345678, hashStart_vAddr);
+    TEST_ASSERT_EQUAL_UINT32(964128, hashStart_len);
+}
+
+void testSha256CommandIgnoredWithoutHashSupport() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+
+    // Test
+    requestHash(DECK_0_CMD_PRIMARY, 0, 100);
+
+    // Assert
+    TEST_ASSERT_FALSE(hashStart_isCalled);
+}
+
+void testSha256CommandOnSecondaryMemory() {
+    // Fixture
+    stockSecondaryMemDef.hashStart = mockHashStart;
+    stockSecondaryMemDef.hashResult = mockHashResult;
+    stockDriver.memoryDefSecondary = &stockSecondaryMemDef;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+
+    // Test
+    requestHash(DECK_1_CMD_SECONDARY, 0x100, 0x200);
+
+    // Assert
+    TEST_ASSERT_TRUE(hashStart_isCalled);
+    TEST_ASSERT_EQUAL_UINT32(0x100, hashStart_vAddr);
+    TEST_ASSERT_EQUAL_UINT32(0x200, hashStart_len);
+}
+
+void testSha256ResultWhenDone() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+    requestHash(DECK_0_CMD_PRIMARY, 0x10, 964128);
+    hashResult_status = DECK_MEMORY_HASH_DONE;
+
+    deckCount_ExpectAndReturn(2);
+
+    // Test
+    bool actual = handleMemRead(0, DECK_0_HASH_PRIMARY, SIZE_ONE_HASH_RESULT, buffer);
+
+    // Assert
+    TEST_ASSERT_TRUE(actual);
+    TEST_ASSERT_EQUAL_UINT8(DECK_MEMORY_HASH_DONE, buffer[HASH_OFFS_STATUS]);
+    uint32_t address;
+    uint32_t length;
+    memcpy(&address, &buffer[HASH_OFFS_ADDRESS], 4);
+    memcpy(&length, &buffer[HASH_OFFS_LENGTH], 4);
+    TEST_ASSERT_EQUAL_UINT32(0x10, address);
+    TEST_ASSERT_EQUAL_UINT32(964128, length);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(hashResult_value, &buffer[HASH_OFFS_VALUE], DECK_MEMORY_SHA256_SIZE);
+}
+
+void testSha256ResultIsReadableInParts() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+    requestHash(DECK_0_CMD_PRIMARY, 0, 100);
+    hashResult_status = DECK_MEMORY_HASH_DONE;
+
+    deckCount_ExpectAndReturn(2);
+
+    // Test
+    handleMemRead(0, DECK_0_HASH_PRIMARY + HASH_OFFS_VALUE + 20, 12, buffer);
+
+    // Assert
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(&hashResult_value[20], buffer, 12);
+}
+
+void testSha256ResultHasNoHashWhileBusy() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+    requestHash(DECK_0_CMD_PRIMARY, 0, 100);
+    hashResult_status = DECK_MEMORY_HASH_BUSY;
+
+    deckCount_ExpectAndReturn(2);
+
+    // Test
+    handleMemRead(0, DECK_0_HASH_PRIMARY, SIZE_ONE_HASH_RESULT, buffer);
+
+    // Assert
+    uint8_t zeros[DECK_MEMORY_SHA256_SIZE] = {0};
+    TEST_ASSERT_EQUAL_UINT8(DECK_MEMORY_HASH_BUSY, buffer[HASH_OFFS_STATUS]);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(zeros, &buffer[HASH_OFFS_VALUE], DECK_MEMORY_SHA256_SIZE);
+}
+
+void testSha256ResultFailedWhenStartIsRefused() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+    hashStart_result = false;
+    hashResult_status = DECK_MEMORY_HASH_DONE;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+    requestHash(DECK_0_CMD_PRIMARY, 0, 100);
+
+    deckCount_ExpectAndReturn(2);
+
+    // Test
+    handleMemRead(0, DECK_0_HASH_PRIMARY, SIZE_ONE_HASH_RESULT, buffer);
+
+    // Assert
+    uint8_t zeros[DECK_MEMORY_SHA256_SIZE] = {0};
+    TEST_ASSERT_EQUAL_UINT8(DECK_MEMORY_HASH_FAILED, buffer[HASH_OFFS_STATUS]);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(zeros, &buffer[HASH_OFFS_VALUE], DECK_MEMORY_SHA256_SIZE);
+}
+
+void testSha256ResultIsEmptyWithoutHashSupport() {
+    // Fixture
+    deckCount_ExpectAndReturn(1);
+    deckInfo_IgnoreAndReturn(&stockInfo);
+    memset(buffer, 0xff, BUF_SIZE);
+
+    // Test
+    bool actual = handleMemRead(0, DECK_0_HASH_PRIMARY, SIZE_ONE_HASH_RESULT, buffer);
+
+    // Assert
+    uint8_t zeros[SIZE_ONE_HASH_RESULT] = {0};
+    TEST_ASSERT_TRUE(actual);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(zeros, buffer, SIZE_ONE_HASH_RESULT);
+}
+
+void testSha256ResultOfSecondDeck() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+    requestHash(DECK_1_CMD_PRIMARY, 0x40, 0x80);
+    hashResult_status = DECK_MEMORY_HASH_DONE;
+
+    deckCount_ExpectAndReturn(2);
+
+    // Test
+    handleMemRead(0, DECK_1_HASH_PRIMARY, SIZE_ONE_HASH_RESULT, buffer);
+
+    // Assert
+    uint32_t length;
+    memcpy(&length, &buffer[HASH_OFFS_LENGTH], 4);
+    TEST_ASSERT_EQUAL_UINT8(DECK_MEMORY_HASH_DONE, buffer[HASH_OFFS_STATUS]);
+    TEST_ASSERT_EQUAL_UINT32(0x80, length);
+}
+
+void testSha256ResultFromNonExistingDeck() {
+    // Fixture
+    deckCount_ExpectAndReturn(1);
+    memset(buffer, 0xff, BUF_SIZE);
+
+    // Test
+    bool actual = handleMemRead(0, DECK_1_HASH_PRIMARY, SIZE_ONE_HASH_RESULT, buffer);
+
+    // Assert
+    uint8_t zeros[SIZE_ONE_HASH_RESULT] = {0};
+    TEST_ASSERT_TRUE(actual);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(zeros, buffer, SIZE_ONE_HASH_RESULT);
+}
+
+void testCommandToDeckWithoutMemoryIsIgnored() {
+    // Fixture
+    deckCount_ExpectAndReturn(1);
+    deckInfo_ExpectAndReturn(0, &deckNoMem);
+    uint8_t commandBitField = MASK_RESET_TO_FW | MASK_SHA256;
+
+    // Test
+    bool actual = handleMemWrite(0, DECK_0_CMD_PRIMARY + COMMAND_ADR, 1, &commandBitField);
+
+    // Assert
+    TEST_ASSERT_TRUE(actual);
+}
+
+void testSha256NotSupportedWithoutStartFunction() {
+    // Fixture
+    stockPrimaryMemDef.hashResult = mockHashResult;
+
+    deckCount_ExpectAndReturn(1);
+    deckInfo_ExpectAndReturn(0, &stockInfo);
+
+    // Test
+    handleMemRead(0, 0, BUF_SIZE, buffer);
+
+    // Assert
+    TEST_ASSERT_EQUAL_UINT8(0, buffer[DECK_0_INFO_PRIMARY + 1]);
+}
+
+void testSha256CommandWrittenTogetherWithRangeUsesTheNewRange() {
+    // Fixture
+    stockPrimaryMemDef.hashStart = mockHashStart;
+    stockPrimaryMemDef.hashResult = mockHashResult;
+    deckInfo_IgnoreAndReturn(&stockInfo);
+
+    uint8_t data[12] = {0};
+    const uint32_t address = 0x100;
+    const uint32_t length = 0x2000;
+    data[0] = MASK_SHA256;
+    memcpy(&data[HASH_ADDRESS_ADR - COMMAND_ADR], &address, 4);
+    memcpy(&data[HASH_LENGTH_ADR - COMMAND_ADR], &length, 4);
+
+    deckCount_ExpectAndReturn(1);
+
+    // Test
+    handleMemWrite(0, DECK_0_CMD_PRIMARY + COMMAND_ADR, sizeof(data), data);
+
+    // Assert
+    TEST_ASSERT_TRUE(hashStart_isCalled);
+    TEST_ASSERT_EQUAL_UINT32(address, hashStart_vAddr);
+    TEST_ASSERT_EQUAL_UINT32(length, hashStart_len);
 }

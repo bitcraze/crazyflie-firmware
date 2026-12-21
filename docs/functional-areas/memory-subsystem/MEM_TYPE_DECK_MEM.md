@@ -29,8 +29,11 @@ The firmware that is required by a deck is uniquely identified through the tuple
 Some decks have two hardware devices that requires two firmwares and memory mappings, like the AI deck with the ESP and
 the GAP8 modules. For this purpose the system supports two mappings per deck.
 
-A deck may support commands, currently two flavors are available: reset to firmware and to bootloader. The deck signals
-the availability of the commands in the info bit fields.
+A deck may support commands, currently three flavors are available: reset to firmware, reset to bootloader and
+SHA-256 of the memory. The deck signals the availability of the commands in the info bit fields.
+
+The SHA-256 command lets a client verify the full content of the deck memory, for instance to skip flashing a firmware
+that is already on the deck. See [SHA-256 of the deck memory](#sha-256-of-the-deck-memory).
 
 Some decks can not be reset to bootloader mode by a client and will automatically be set in bootloader mode when the
 Crazyflie detects that the deck firmware is incompatible with the Crazyflie firmware.
@@ -46,6 +49,7 @@ a Lighthouse deck. Clients must check this bit before resetting a deck to bootlo
 |------------------------------------|-----------------|----------------------------------------------------------|
 | 0x0000                             | Info section    | Information on installed decks and the mapping to memory |
 | 0x1000                             | Command section | Commands sent to the decks for control                   |
+| 0x2000                             | Hash section    | Result of the SHA-256 command                            |
 | deck 1, main mem base address      | raw memory      | Mapped to address 0 in the main memory on deck 1         |
 | deck 1, secondary mem base address | raw memory      | Mapped to address 0 in the secondary memory on deck 1    |
 | deck 2, main mem base address      | raw memory      | Mapped to address 0 in the main memory on deck 2         |
@@ -106,7 +110,8 @@ Bit field 2:
 |-----|-------------------------|------------------------------------------------------------|-----------------------------------------------------|
 | 0   | Can reset deck          | the deck does not support the reset command                | the deck supports the reset command                 |
 | 1   | Can reset to bootloader | the deck does not support reset to bootloader mode         | the deck supports reset to bootloader mode          |
-| 2-7 | Reserved                |                                                            |                                                     |
+| 2   | Supports SHA-256        | the deck does not support the SHA-256 command              | the deck supports the SHA-256 command               |
+| 3-7 | Reserved                |                                                            |                                                     |
 
 ### Command section memory layout
 
@@ -129,6 +134,8 @@ Addresses relative to the deck memory command data base address
 |---------|-------------|--------------------------------------------------------------------|
 | 0x0000  | uint32      | Size of binary that will be written to flash                       |
 | 0x0004  | uint8       | A bit field representing commands                                  |
+| 0x0008  | uint32      | Start address of the data to hash with the SHA-256 command         |
+| 0x000C  | uint32      | Number of bytes to hash with the SHA-256 command                   |
 
 ### Deck memory command bit field
 
@@ -136,6 +143,53 @@ Addresses relative to the deck memory command data base address
 |-----|----------------------------|-----------|-------------------------------------|
 | 0   | Reset device to firmware   | no action | reset the device                    |
 | 1   | Reset device to bootloader | no action | reset the device to bootloader mode |
+| 2   | SHA-256                    | no action | start computing the SHA-256         |
+
+The command bit field is handled after the other bytes of the same write, the hash address and length can be written
+together with the SHA-256 bit, or before it.
+
+### Hash section memory layout
+
+| Address | Type             | Description                                    |
+|---------|------------------|------------------------------------------------|
+| 0x2000  | Deck hash result | Hash result for deck 1, main memory            |
+| 0x2040  | Deck hash result | Hash result for deck 1, secondary memory       |
+| 0x2080  | Deck hash result | Hash result for deck 2, main memory            |
+| 0x20C0  | Deck hash result | Hash result for deck 2, secondary memory       |
+| 0x2100  | Deck hash result | Hash result for deck 3, main memory            |
+| 0x2140  | Deck hash result | Hash result for deck 3, secondary memory       |
+| 0x2180  | Deck hash result | Hash result for deck 4, main memory            |
+| 0x21C0  | Deck hash result | Hash result for deck 4, secondary memory       |
+
+### Deck hash result memory layout
+
+Addresses relative to the deck hash result base address
+
+| Address | Type        | Description                                                                 |
+|---------|-------------|-----------------------------------------------------------------------------|
+| 0x0000  | uint8       | Status: 0 = not started, 1 = busy, 2 = done, 3 = failed                     |
+| 0x0004  | uint32      | Start address of the last SHA-256 command                                   |
+| 0x0008  | uint32      | Number of bytes of the last SHA-256 command                                 |
+| 0x000C  | uint8\[32\] | SHA-256 of the data, only valid when the status is done, zeros otherwise    |
+
+The deck hash result of a memory that does not support the SHA-256 command reads as zeros.
+
+### SHA-256 of the deck memory
+
+1. Check the `Supports SHA-256` bit of the deck memory info.
+2. Write the start address and the length to the command data of the deck memory.
+3. Set the `SHA-256` bit in the command bit field.
+4. Read the status in the hash section until it is not busy.
+5. If the status is done, read the deck hash result. The address and length are the ones of the last request, check
+   that they match.
+
+A deck computes one hash at a time. A SHA-256 command sent while a hash is being computed is refused, its status is
+failed. The maximum length depends on the deck, it is the flash size for the Camera Deck (4 MB).
+
+The hash may take a while to compute, for instance about 0.2 s for 1 MB on the Camera Deck. Some decks only support
+the command in bootloader mode, the status is then failed when the deck runs its firmware. A client flashing a deck
+can therefore compute the hash once the deck is in bootloader mode, and skip the flashing if it matches the SHA-256 of
+the firmware to flash.
 
 ## Using deck memory in a deck driver
 
@@ -162,6 +216,11 @@ static const DeckDriver my_dek = {
   // ...
 };
 ```
+
+Set `hashStart` and `hashResult` to support the SHA-256 command. `hashStart()` is called from the memory task and must
+not block, the hash is computed in the background and `hashResult()` returns the status and the hash. Once `hashStart()`
+has returned true, `hashResult()` must report busy until the new hash is available, never the result of a previous
+computation. `hashStart()` should return false while a computation is in progress.
 
 Implement the `propertiesQuery()` function to let the system know what properties and capabilities the memory mapping
 for your deck supports.
