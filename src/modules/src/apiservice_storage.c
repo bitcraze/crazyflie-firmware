@@ -1726,6 +1726,18 @@ static bool onlineTarget(const scriptId_t *id, target_t *target)
 }
 
 /**
+ * True when both are the same endpoint and, for a contract target, the
+ * contract is mounted at the same namespace with the same flags: the steps
+ * checked against one fit and are allowed on the other.
+ */
+static bool sameTarget(const target_t *a, const target_t *b)
+{
+  return a->endpoint == b->endpoint && a->isContract == b->isContract &&
+         a->nsLength == b->nsLength && memcmp(a->ns, b->ns, a->nsLength) == 0 &&
+         a->flags == b->flags;
+}
+
+/**
  * True when every step's request fits the endpoint's maxRequest once the
  * namespace of a contract target is put before its path. The router would
  * refuse a larger one at every run. The steps are already checked.
@@ -2052,8 +2064,11 @@ static uint8_t cmdWriteCommit(const ApiserviceLocalValue *argument, ApiserviceLo
   scriptId_t id;
   const char *detail;
   (void)parseScriptId(session.id, session.idLength, &id, &detail);
+  // The chunks were checked against the target write_begin found: refuse
+  // when the deck has changed it since, such as by mounting the contract at
+  // another namespace.
   target_t target;
-  if (!onlineTarget(&id, &target)) {
+  if (!onlineTarget(&id, &target) || !sameTarget(&target, &session.target)) {
     endSession(true);
     return replyNotOnline(reply);
   }

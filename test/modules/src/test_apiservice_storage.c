@@ -3361,6 +3361,43 @@ void testStreamedContractScriptReplaysUnderTheNamespace(void) {
   TEST_ASSERT_EQUAL_UINT(206u, cam.lengths[0]);
 }
 
+void testCommitIsRefusedWhenTheContractMovedDuringTheSession(void) {
+  const Buffer id = cameraSettingsId();
+  const Buffer old = relativeSteps();
+  writeScript(id.bytes, id.length, &old);
+  assertOk();
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 500u);
+  const uint8_t token = beginWrite(id.bytes, id.length, steps.length);
+  writeChunks(token, &steps);
+
+  // The deck restarted and now mounts bcCam.camera at another namespace: the
+  // chunks were checked for "camera.".
+  cam.contracts[0].ns = "cam";
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+
+  // The old script is kept, and the session has ended.
+  assertRead(id.bytes, id.length, &old);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+}
+
+void testCommitIsRefusedWhenTheContractFlagsChangedDuringTheSession(void) {
+  const Buffer id = cameraSettingsId();
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 500u);
+  requestTrusted = false;
+  const uint8_t token = beginWrite(id.bytes, id.length, steps.length);
+  writeChunks(token, &steps);
+
+  // Now trusted-write: the chunks were allowed over this untrusted link.
+  cam.contracts[0].flags = APISERVICE_CONTRACT_TRUSTED_WRITE;
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
 void testEndpointScriptsReplayBeforeContractScripts(void) {
   Buffer contractSteps = {.length = 0};
   setStepU8(&contractSteps, "second", 0, 2u);

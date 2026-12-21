@@ -313,8 +313,9 @@ running scripts do not need the target online either.
 
 Each step's request, its bytes after `len`, must also fit the target
 endpoint's own `max_request`, as `GET_STATUS` reports it: the Camera Deck
-takes 85 bytes. For a contract target, the namespace and its `.` count too. A larger step could never be sent, so the write answers
-`invalid_value` (`step too large for target`) and changes nothing.
+takes 85 bytes. For a contract target, the namespace and its `.` count too.
+A larger step could never be sent, so the write answers `invalid_value`
+(`step too large for target`) and changes nothing.
 
 The script must have at most `storage.max_steps` steps, otherwise the write
 answers `invalid_value` (`too many steps`).
@@ -406,7 +407,10 @@ protected step over an untrusted link, see [Trusted links](#trusted-links);
 values in clear, all the chunks put together. It goes from the client to the
 Crazyflie only. The commit answers `invalid_value` (`script incomplete`)
 when fewer than `size` bytes arrived, `invalid_value` (`crc mismatch`), or
-`command_rejected` (`target not online`); the old script is then kept. An
+`command_rejected` (`target not online`), also when the target is no longer
+the one `storage.write_begin` found, such as a contract now served by
+another endpoint or mounted at another namespace; the old script is then
+kept. An
 `internal_error` means the persistent storage failed a write during the
 commit. The commit turns the old script into a hole, then makes the new one
 live: when the first write fails, the old script is kept; when the second
