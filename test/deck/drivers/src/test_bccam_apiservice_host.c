@@ -39,6 +39,20 @@ bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t lengt
   *flags = length == 4u && memcmp(ns, "wifi", 4u) == 0 ? 0x01u : 0u;
   return runtime_ready;
 }
+/* wifi 0.1 at wifi, trusted-write. Known while ready. */
+bool syslink2_apiservice_channel_find_contract(const uint8_t *id, size_t length,
+                                               bccam_uart_apiservice_contract_t *contract) {
+  if (!runtime_ready || length != 4u || memcmp(id, "wifi", 4u) != 0) {
+    return false;
+  }
+  memset(contract, 0, sizeof(*contract));
+  memcpy(contract->namespace, "wifi", 4u);
+  contract->namespace_len = 4u;
+  contract->major = 0u;
+  contract->minor = 1u;
+  contract->flags = 0x01u;
+  return true;
+}
 void syslink2_apiservice_channel_open(void) {}
 bool syslink2_apiservice_channel_can_send(void) { return true; }
 syslink2_apiservice_send_result_t syslink2_apiservice_channel_send(
@@ -156,6 +170,21 @@ void testRegistersDeckPathWithLinkLimits(void) {
   TEST_ASSERT_EQUAL_UINT16(85, ep->maxResponse);
   // Registration is closed after the freeze.
   TEST_ASSERT_EQUAL(EBUSY, bccam_apiservice_init());
+}
+
+void testFindsTheDecksContractsWhileReady(void) {
+  ApiserviceContract contract;
+  const uint8_t *wifi = (const uint8_t *)"wifi";
+  TEST_ASSERT_FALSE(apiserviceEndpointFindContract(ep, wifi, 4u, &contract));
+  runtime_ready = true;
+  TEST_ASSERT_TRUE(apiserviceEndpointFindContract(ep, wifi, 4u, &contract));
+  TEST_ASSERT_EQUAL_UINT8(4u, contract.nsLength);
+  TEST_ASSERT_EQUAL_MEMORY("wifi", contract.ns, 4u);
+  TEST_ASSERT_EQUAL_UINT8(0u, contract.major);
+  TEST_ASSERT_EQUAL_UINT8(1u, contract.minor);
+  TEST_ASSERT_EQUAL_HEX8(0x01u, contract.flags);
+  TEST_ASSERT_FALSE(apiserviceEndpointFindContract(ep, (const uint8_t *)"bcCam.camera", 12u,
+                                                   &contract));
 }
 
 void testReadyFollowsLinkService(void) {

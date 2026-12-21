@@ -113,7 +113,7 @@
 #define BUSY_TIMEOUT_MS CONFIG_APISERVICE_STORAGE_BUSY_TIMEOUT_MS
 
 #define CONTRACT_MAJOR 0u
-#define CONTRACT_MINOR 2u
+#define CONTRACT_MINOR 3u
 
 /**
  * A write session not used for this long is aborted. Time the store spends
@@ -121,11 +121,29 @@
  */
 #define WRITE_TIMEOUT_MS CONFIG_APISERVICE_STORAGE_WRITE_TIMEOUT_MS
 
-/** script_id: [target_type, path_len, path, name_len, name]. */
+/**
+ * script_id, by target:
+ *   endpoint:          [0x00, path_len, path, name_len, name]
+ *   contract, one:     [0x01, id_len, contract_id, major, minor, name_len, name]
+ *   contract, every:   [0x02, id_len, contract_id, major, minor, name_len, name]
+ * A contract target for one endpoint runs only while a single endpoint
+ * serves the contract; one for every endpoint runs on each of them.
+ */
 #define TARGET_ENDPOINT 0x00u
-#define TARGET_CONTRACT 0x01u
+#define TARGET_CONTRACT_ONE 0x01u
+#define TARGET_CONTRACT_EVERY 0x02u
+
+/*
+ * The step status of a script for one endpoint while several serve its
+ * contract. newlib's value, which is the wire value; a host build may lack it.
+ */
+#ifndef ENOTUNIQ
+#define ENOTUNIQ 80
+#endif
 #define NAME_MAX_LENGTH 40u
-#define SCRIPT_ID_MAX (3u + APISERVICE_ENDPOINT_PATH_MAX_LENGTH + NAME_MAX_LENGTH)
+#define ENDPOINT_ID_MAX (3u + APISERVICE_ENDPOINT_PATH_MAX_LENGTH + NAME_MAX_LENGTH)
+#define CONTRACT_ID_MAX (5u + APISERVICE_CONTRACT_ID_MAX_LENGTH + NAME_MAX_LENGTH)
+#define SCRIPT_ID_MAX (ENDPOINT_ID_MAX > CONTRACT_ID_MAX ? ENDPOINT_ID_MAX : CONTRACT_ID_MAX)
 /** Shortest script_id: a 1-byte path and the empty name. */
 #define SCRIPT_ID_MIN 4u
 /**
@@ -191,11 +209,38 @@ _Static_assert(SCRIPT_ID_MAX <= WINDOW_SIZE && UINT8_MAX + 1u <= WINDOW_SIZE,
 typedef struct {
   const uint8_t *bytes;
   uint8_t length;               ///< Of the whole script_id.
+  uint8_t type;                 ///< TARGET_*.
+  bool isContract;              ///< A contract target, not an endpoint target.
+  bool every;                   ///< A contract target for every endpoint.
+  /** The endpoint path, or for a contract target the contract ID. */
   const uint8_t *path;
   uint8_t pathLength;
+  uint8_t major;                ///< Contract targets only.
+  uint8_t minor;                ///< Contract targets only.
   const uint8_t *name;
   uint8_t nameLength;
 } scriptId_t;
+
+/**
+ * Where a script's steps go: the endpoint, and for a contract target the
+ * namespace the endpoint mounts the contract at, which goes before each step's
+ * path, and the contract's flags.
+ */
+typedef struct {
+  ApiserviceEndpoint *endpoint;
+  /** No endpoint: a script for one endpoint while several serve the contract. */
+  bool ambiguous;
+  bool isContract;
+  uint8_t ns[APISERVICE_CONTRACT_NAMESPACE_MAX_LENGTH];
+  uint8_t nsLength;
+  uint8_t flags;
+} target_t;
+
+/** Bytes the namespace and its '.' add before each step's path. */
+static size_t prefixLength(const target_t *target)
+{
+  return target->isContract ? (size_t)target->nsLength + 1u : 0u;
+}
 
 typedef struct {
   bool used;
@@ -237,7 +282,7 @@ static uint8_t window[WINDOW_SIZE];
 typedef struct {
   uint8_t token;
   slot_t *slot;
-  const ApiserviceEndpoint *endpoint;
+  uint32_t targets;             ///< targetsFingerprint() at write_begin.
   uint8_t idLength;
   uint8_t id[SCRIPT_ID_MAX];
   uint16_t size;                ///< Of the steps, as write_begin declared it.
@@ -332,21 +377,22 @@ static size_t parseScriptId(const uint8_t *data, size_t length, scriptId_t *id,
     *detail = "missing script_id";
     return 0u;
   }
-  if (data[0] == TARGET_CONTRACT) {
-    *detail = "contract targets are not supported yet";
-    return 0u;
-  }
-  if (data[0] != TARGET_ENDPOINT) {
+  const bool isContract = data[0] == TARGET_CONTRACT_ONE || data[0] == TARGET_CONTRACT_EVERY;
+  if (data[0] != TARGET_ENDPOINT && !isContract) {
     *detail = "unknown target type";
     return 0u;
   }
-  if (length < 2u || data[1] < 1u || data[1] > APISERVICE_ENDPOINT_PATH_MAX_LENGTH ||
-      length < 3u + (size_t)data[1] || !isPrintable(&data[2], data[1])) {
-    *detail = "bad target path";
+  // A contract target has its version after the contract ID.
+  const size_t versionLength = isContract ? 2u : 0u;
+  const size_t maxLength = isContract ? APISERVICE_CONTRACT_ID_MAX_LENGTH
+                                      : APISERVICE_ENDPOINT_PATH_MAX_LENGTH;
+  if (length < 2u || data[1] < 1u || data[1] > maxLength ||
+      length < 3u + (size_t)data[1] + versionLength || !isPrintable(&data[2], data[1])) {
+    *detail = isContract ? "bad contract id" : "bad target path";
     return 0u;
   }
   const uint8_t pathLength = data[1];
-  const size_t nameAt = 2u + pathLength;
+  const size_t nameAt = 2u + pathLength + versionLength;
   const uint8_t nameLength = data[nameAt];
   if (nameLength > NAME_MAX_LENGTH || length < nameAt + 1u + nameLength) {
     *detail = "bad script name";
@@ -360,8 +406,13 @@ static size_t parseScriptId(const uint8_t *data, size_t length, scriptId_t *id,
   }
   id->bytes = data;
   id->length = (uint8_t)(nameAt + 1u + nameLength);
+  id->type = data[0];
+  id->isContract = isContract;
+  id->every = data[0] == TARGET_CONTRACT_EVERY;
   id->path = &data[2];
   id->pathLength = pathLength;
+  id->major = isContract ? data[2u + pathLength] : 0u;
+  id->minor = isContract ? data[3u + pathLength] : 0u;
   id->name = &data[nameAt + 1u];
   id->nameLength = nameLength;
   return id->length;
@@ -566,15 +617,46 @@ static void slotScriptId(const slot_t *slot, scriptId_t *id)
   (void)parseScriptId(slot->id, slot->idLength, id, &detail);
 }
 
+/**
+ * The rank of a target type in replay order: the broadest scope first, so
+ * that a narrower one can change what it set. Contract targets for every
+ * endpoint, then for one endpoint, then endpoint targets.
+ */
+static uint8_t typeRank(uint8_t type)
+{
+  switch (type) {
+  case TARGET_CONTRACT_EVERY:
+    return 0u;
+  case TARGET_CONTRACT_ONE:
+    return 1u;
+  default:
+    return 2u;
+  }
+}
+
+/**
+ * Replay order: by target type (contract targets for every endpoint, then for
+ * one endpoint, then endpoint targets); then the endpoint path or the
+ * contract ID, the contract version, and the name.
+ */
 static int compareSlots(const slot_t *a, const slot_t *b)
 {
   scriptId_t idA;
   scriptId_t idB;
   slotScriptId(a, &idA);
   slotScriptId(b, &idB);
+  if (idA.type != idB.type) {
+    return typeRank(idA.type) < typeRank(idB.type) ? -1 : 1;
+  }
   const int byPath = compareBytes(idA.path, idA.pathLength, idB.path, idB.pathLength);
   if (byPath != 0) {
     return byPath;
+  }
+  if (idA.major != idB.major) {
+    return idA.major < idB.major ? -1 : 1;
+  }
+  if (idA.minor != idB.minor) {
+    return idA.minor < idB.minor ? -1 : 1;
   }
   return compareBytes(idA.name, idA.nameLength, idB.name, idB.nameLength);
 }
@@ -690,7 +772,8 @@ typedef struct {
 static bool targetsLocalEndpoint(const scriptId_t *id)
 {
   const size_t length = strlen(APISERVICE_LOCAL_ENDPOINT_PATH);
-  return id->pathLength == length &&
+  // A contract target cannot reach cf:stm32: it cannot be found by contract.
+  return !id->isContract && id->pathLength == length &&
          memcmp(id->path, APISERVICE_LOCAL_ENDPOINT_PATH, length) == 0;
 }
 
@@ -1160,12 +1243,19 @@ static int stepOutcome(uint8_t *apiError)
 }
 
 /**
- * Send one step through the router once and wait for its response.
+ * Send one step through the router once and wait for its response. For a
+ * contract target, the namespace and a '.' go before the step's path.
  * @return the errno status; *apiError the ERROR code, or 0.
  */
-static int sendStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *apiError)
+static int sendStep(const target_t *target, const step_t *step, uint8_t *apiError)
 {
   *apiError = 0u;
+  const size_t prefix = prefixLength(target);
+  const size_t pathLength = prefix + step->pathLength;
+  const size_t length = prefix + step->requestLength;
+  if (pathLength > UINT8_MAX || length > sizeof(stepMessage)) {
+    return EMSGSIZE;
+  }
   taskENTER_CRITICAL();
   const stepState_t state = stepState;
   if (state != STEP_ABANDONED) {
@@ -1181,7 +1271,19 @@ static int sendStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *a
   (void)xSemaphoreTake(stepDone, 0);
 #endif
 
-  memcpy(stepMessage, step->request, step->requestLength);
+  if (prefix == 0u) {
+    memcpy(stepMessage, step->request, step->requestLength);
+  } else {
+    // [kind, flags, path_len, ns, '.', path, value TLV?]
+    const size_t valueAt = 3u + step->pathLength;
+    stepMessage[0] = step->kind;
+    stepMessage[2] = (uint8_t)pathLength;
+    memcpy(&stepMessage[3], target->ns, target->nsLength);
+    stepMessage[3u + target->nsLength] = '.';
+    memcpy(&stepMessage[3u + prefix], step->path, step->pathLength);
+    memcpy(&stepMessage[3u + pathLength], &step->request[valueAt],
+           step->requestLength - valueAt);
+  }
   // Byte 1 holds the step flags; the router puts its own ID there.
   stepMessage[1] = 0u;
   stepRequest.response = stepResponse;
@@ -1190,8 +1292,7 @@ static int sendStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *a
   stepRequest.user = NULL;
   // Replays and storage.run: what the store holds passed the write rule.
   stepRequest.trusted = true;
-  const int result = apiserviceSubmit(endpoint, &stepRequest, stepMessage,
-                                      step->requestLength);
+  const int result = apiserviceSubmit(target->endpoint, &stepRequest, stepMessage, length);
   if (result != 0) {
     taskENTER_CRITICAL();
     stepState = STEP_IDLE;
@@ -1219,12 +1320,12 @@ static int sendStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *a
  * BUSY_RETRY_MS. A transport failure is not retried. The last answer is the
  * step's result. *retries counts the sends after the first.
  */
-static int runStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *apiError,
+static int runStep(const target_t *target, const step_t *step, uint8_t *apiError,
                    unsigned *retries)
 {
   const uint32_t firstSendMs = nowMs();
   for (;;) {
-    const int status = sendStep(endpoint, step, apiError);
+    const int status = sendStep(target, step, apiError);
     // No send after the window: the next one would go at now + retry.
     if (status != 0 || *apiError != APISERVICE_ERROR_BUSY ||
         nowMs() - firstSendMs + BUSY_RETRY_MS > BUSY_TIMEOUT_MS) {
@@ -1235,17 +1336,110 @@ static int runStep(ApiserviceEndpoint *endpoint, const step_t *step, uint8_t *ap
   }
 }
 
-static ApiserviceEndpoint *findEndpoint(const scriptId_t *id)
+/** True when the endpoint has the path of the script's endpoint target. */
+static bool isEndpointOf(const scriptId_t *id, const ApiserviceEndpoint *endpoint)
 {
+  return !id->isContract && endpoint->pathLength == id->pathLength &&
+         memcmp(endpoint->path, id->path, id->pathLength) == 0;
+}
+
+/**
+ * True when a contract at major.minor serves a request for wantMajor.wantMinor:
+ * the same major and, for a major of 1 or more, at least the minor asked for;
+ * for a major of 0, exactly that minor (see the contracts documentation).
+ */
+static bool versionServes(uint8_t major, uint8_t minor, uint8_t wantMajor, uint8_t wantMinor)
+{
+  if (major != wantMajor) {
+    return false;
+  }
+  return major == 0u ? minor == wantMinor : minor >= wantMinor;
+}
+
+/**
+ * True when the endpoint is ready and serves the script's contract now at a
+ * matching version (versionServes()), with *target set.
+ */
+static bool servesContractOf(const scriptId_t *id, ApiserviceEndpoint *endpoint,
+                             target_t *target)
+{
+  ApiserviceContract contract;
+  if (!id->isContract || !apiserviceEndpointIsReady(endpoint) ||
+      !apiserviceEndpointFindContract(endpoint, id->path, id->pathLength, &contract) ||
+      !versionServes(contract.major, contract.minor, id->major, id->minor) ||
+      contract.nsLength < 1u || contract.nsLength > sizeof(target->ns)) {
+    return false;
+  }
+  target->endpoint = endpoint;
+  target->isContract = true;
+  memcpy(target->ns, contract.ns, contract.nsLength);
+  target->nsLength = contract.nsLength;
+  target->flags = contract.flags;
+  return true;
+}
+
+/**
+ * The script's next target from catalog ID *from on, and *from moved past
+ * it: for an endpoint target the endpoint with its path, ready or not; for a
+ * contract target an endpoint that serves the contract now.
+ * @return false with target->endpoint NULL when there is none left.
+ */
+static bool nextTarget(const scriptId_t *id, uint16_t *from, target_t *target)
+{
+  memset(target, 0, sizeof(*target));
   const uint8_t count = apiserviceEndpointCount();
-  for (uint16_t i = 0u; i < count; i++) {
-    ApiserviceEndpoint *endpoint = apiserviceEndpointById((uint8_t)i);
-    if (endpoint->pathLength == id->pathLength &&
-        memcmp(endpoint->path, id->path, id->pathLength) == 0) {
-      return endpoint;
+  while (*from < count) {
+    ApiserviceEndpoint *endpoint = apiserviceEndpointById((uint8_t)(*from)++);
+    if (isEndpointOf(id, endpoint)) {
+      target->endpoint = endpoint;
+      return true;
+    }
+    if (servesContractOf(id, endpoint, target)) {
+      return true;
     }
   }
-  return NULL;
+  return false;
+}
+
+/** The script's targets now: their count, and the first in *first. */
+static uint8_t countTargets(const scriptId_t *id, target_t *first)
+{
+  uint16_t from = 0u;
+  uint8_t count = 0u;
+  target_t target;
+  memset(first, 0, sizeof(*first));
+  while (nextTarget(id, &from, &target)) {
+    if (count++ == 0u) {
+      *first = target;
+    }
+  }
+  return count;
+}
+
+/**
+ * A fingerprint of the script's targets now: each endpoint, what it takes,
+ * and where and how it mounts the contract. The steps of a write session are
+ * checked against the targets write_begin found; a changed fingerprint means
+ * they may not fit or be allowed on the targets now.
+ */
+static uint32_t targetsFingerprint(const scriptId_t *id)
+{
+  crc32Context_t context;
+  crc32ContextInit(&context);
+  uint16_t from = 0u;
+  target_t target;
+  while (nextTarget(id, &from, &target)) {
+    const uint8_t fields[] = {
+      target.endpoint->id,
+      (uint8_t)target.endpoint->maxRequest,
+      (uint8_t)(target.endpoint->maxRequest >> 8),
+      target.flags,
+      target.nsLength,
+    };
+    crc32Update(&context, fields, sizeof(fields));
+    crc32Update(&context, target.ns, target.nsLength);
+  }
+  return crc32Out(&context);
 }
 
 static const char *apiErrorName(uint8_t code)
@@ -1271,19 +1465,57 @@ static void toString(char *out, size_t size, const uint8_t *bytes, size_t length
   out[length] = '\0';
 }
 
+/** Append the decimal digits of value at out[*at]. */
+static void appendDecimal(char *out, size_t *at, uint8_t value)
+{
+  if (value >= 100u) {
+    out[(*at)++] = (char)('0' + value / 100u);
+  }
+  if (value >= 10u) {
+    out[(*at)++] = (char)('0' + (value / 10u) % 10u);
+  }
+  out[(*at)++] = (char)('0' + value % 10u);
+}
+
+/** " 255.255 every": what follows a contract ID, and its terminator. */
+#define VERSION_TEXT_MAX 15u
+#define TARGET_TEXT_SIZE (APISERVICE_CONTRACT_ID_MAX_LENGTH + VERSION_TEXT_MAX)
+
 /**
- * One console line per run. It holds the endpoint, the script name, and for
- * a failure the step's index, kind and path: never a value, which may be
- * secret.
+ * The script's target as text: "deck:bcCam", "bcCam.camera 1.0", or for
+ * every endpoint "led.ring 1.0 every".
+ */
+static void targetText(char *out, const scriptId_t *id)
+{
+  toString(out, TARGET_TEXT_SIZE, id->path, id->pathLength);
+  if (id->isContract) {
+    size_t at = strlen(out);
+    out[at++] = ' ';
+    appendDecimal(out, &at, id->major);
+    out[at++] = '.';
+    appendDecimal(out, &at, id->minor);
+    if (id->every) {
+      memcpy(&out[at], " every", 6u);
+      at += 6u;
+    }
+    out[at] = '\0';
+  }
+}
+
+/**
+ * One console line per run. It holds the target, the script name, and for
+ * a failure the step's index, kind and path as stored: never a value, which
+ * may be secret.
  */
 static void printRun(const slot_t *slot, const step_t *failed, uint8_t failedIndex,
                      unsigned retries)
 {
   scriptId_t id;
   slotScriptId(slot, &id);
-  char path[APISERVICE_ENDPOINT_PATH_MAX_LENGTH + 1u];
+  _Static_assert(TARGET_TEXT_SIZE > APISERVICE_ENDPOINT_PATH_MAX_LENGTH, "an endpoint path fits");
+  char path[TARGET_TEXT_SIZE];
   char name[NAME_MAX_LENGTH + 1u];
-  toString(path, sizeof(path), id.path, id.pathLength);
+  targetText(path, &id);
   toString(name, sizeof(name), id.name, id.nameLength);
 
   if (failed == NULL && failedIndex == UINT8_MAX) {
@@ -1297,6 +1529,10 @@ static void printRun(const slot_t *slot, const step_t *failed, uint8_t failedInd
     return;
   }
   const unsigned skipped = slot->stepCount - failedIndex - 1u;
+  if (slot->resultStatus[failedIndex] == ENOTUNIQ) {
+    STORAGE_PRINT("%s \"%s\": served by several endpoints, not run\n", path, name);
+    return;
+  }
   if (failed == NULL) {
     STORAGE_PRINT("%s \"%s\": cannot read the steps, %d skipped\n", path, name, (int)skipped);
     return;
@@ -1323,12 +1559,14 @@ static void touchSession(void)
   session.lastActivityMs = nowMs();
 }
 
-/** Run one script and keep its results. A failed step stops the script. */
-static void runScript(slot_t *slot)
+/**
+ * Run one script to its target, and keep its results. A failed step stops the
+ * script. target->endpoint is NULL when there is no target: the first step
+ * then fails with ENOENT, or ENOTUNIQ when target->ambiguous.
+ */
+static void runScript(slot_t *slot, const target_t *target)
 {
-  scriptId_t id;
-  slotScriptId(slot, &id);
-  ApiserviceEndpoint *endpoint = findEndpoint(&id);
+  ApiserviceEndpoint *endpoint = target->endpoint;
   slot->resultEndpoint = endpoint != NULL ? endpoint->id : ENDPOINT_NONE;
   slot->resultCount = slot->stepCount;
 
@@ -1354,10 +1592,12 @@ static void runScript(slot_t *slot)
       // during the run; nothing of that step is sent.
       status = EIO;
       unreadable = true;
+    } else if (target->ambiguous) {
+      status = ENOTUNIQ;
     } else if (endpoint == NULL) {
       status = ENOENT;
     } else {
-      status = runStep(endpoint, &step, &apiError, &retries);
+      status = runStep(target, &step, &apiError, &retries);
     }
     slot->resultStatus[i] = status == 0 ? 0u : statusByte(status);
     slot->resultError[i] = apiError;
@@ -1383,8 +1623,87 @@ static void runScript(slot_t *slot)
   }
 }
 
-/** Run every script of one endpoint, in replay order. */
-static void runEndpointScripts(const ApiserviceEndpoint *endpoint)
+/** True when the slot's last run had a failed step. */
+static bool runFailed(const slot_t *slot)
+{
+  for (uint8_t i = 0u; i < slot->resultCount; i++) {
+    if (slot->resultStatus[i] != 0u || slot->resultError[i] != 0u) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** A slot's results, kept aside while the script runs on other endpoints. */
+typedef struct {
+  uint8_t count;
+  uint8_t endpoint;
+  uint8_t status[MAX_STEPS];
+  uint8_t error[MAX_STEPS];
+} results_t;
+
+static results_t keptResults;
+
+/**
+ * storage.run of a script for every endpoint: run it on each endpoint that
+ * serves its contract, in catalog order. Its results are those of the first
+ * failed run, or of the last run when every run succeeded, so that they only
+ * say OK when every endpoint took the script.
+ */
+static void runOnEveryTarget(slot_t *slot, const scriptId_t *id)
+{
+  uint16_t from = 0u;
+  target_t target;
+  bool kept = false;
+  while (nextTarget(id, &from, &target)) {
+    runScript(slot, &target);
+    if (!kept && runFailed(slot)) {
+      keptResults.count = slot->resultCount;
+      keptResults.endpoint = slot->resultEndpoint;
+      memcpy(keptResults.status, slot->resultStatus, sizeof(keptResults.status));
+      memcpy(keptResults.error, slot->resultError, sizeof(keptResults.error));
+      kept = true;
+    }
+  }
+  if (kept) {
+    slot->resultCount = keptResults.count;
+    slot->resultEndpoint = keptResults.endpoint;
+    memcpy(slot->resultStatus, keptResults.status, sizeof(keptResults.status));
+    memcpy(slot->resultError, keptResults.error, sizeof(keptResults.error));
+  }
+}
+
+/**
+ * storage.run: run one script now. An endpoint target runs on its endpoint,
+ * ready or not. A contract target for one endpoint runs on the endpoint that
+ * serves the contract, and on none when several do; one for every endpoint
+ * runs on each of them. With no target, the first step fails with ENOENT.
+ */
+static void runSlot(slot_t *slot)
+{
+  scriptId_t id;
+  slotScriptId(slot, &id);
+  target_t target;
+  const uint8_t count = countTargets(&id, &target);
+  if (id.every && count > 0u) {
+    runOnEveryTarget(slot, &id);
+    return;
+  }
+  if (id.isContract && count > 1u) {
+    memset(&target, 0, sizeof(target));
+    target.ambiguous = true;
+  }
+  runScript(slot, &target);
+}
+
+/**
+ * Run every script of one endpoint that just came up, in replay order: the
+ * scripts for the contracts it serves, then the scripts for its path. A
+ * script for one endpoint is not run when another ready endpoint serves its
+ * contract too: its results then say ENOTUNIQ. When both come up in the same
+ * poll, neither gets it.
+ */
+static void runEndpointScripts(ApiserviceEndpoint *endpoint)
 {
   uint8_t order[MAX_SCRIPTS];
   const uint8_t count = sortedSlots(order);
@@ -1392,9 +1711,18 @@ static void runEndpointScripts(const ApiserviceEndpoint *endpoint)
     slot_t *slot = &slots[order[i]];
     scriptId_t id;
     slotScriptId(slot, &id);
-    if (id.pathLength == endpoint->pathLength &&
-        memcmp(id.path, endpoint->path, id.pathLength) == 0) {
-      runScript(slot);
+    target_t target;
+    memset(&target, 0, sizeof(target));
+    if (isEndpointOf(&id, endpoint)) {
+      target.endpoint = endpoint;
+      runScript(slot, &target);
+    } else if (servesContractOf(&id, endpoint, &target)) {
+      target_t first;
+      if (!id.every && countTargets(&id, &first) > 1u) {
+        memset(&target, 0, sizeof(target));
+        target.ambiguous = true;
+      }
+      runScript(slot, &target);
     }
   }
 }
@@ -1409,7 +1737,7 @@ static void replayPoll(void)
   }
   const uint8_t count = apiserviceEndpointCount();
   for (uint16_t i = 0u; i < count; i++) {
-    const ApiserviceEndpoint *endpoint = apiserviceEndpointById((uint8_t)i);
+    ApiserviceEndpoint *endpoint = apiserviceEndpointById((uint8_t)i);
     const uint32_t bit = 1uL << (i % 32u);
     const bool ready = apiserviceEndpointIsReady(endpoint);
     const bool was = (wasReady[i / 32u] & bit) != 0u;
@@ -1561,26 +1889,17 @@ static uint8_t cmdRead(const ApiserviceLocalValue *argument, ApiserviceLocalRepl
 }
 
 /**
- * The script's target endpoint when it is registered and ready, as the
- * replay poll sees it; NULL otherwise. Scripts with steps are only written
- * then, so settings such as a Wi-Fi network cannot be changed for a deck
- * that is not there. Deletes do not need it.
+ * True when every step's request fits the endpoint's maxRequest once the
+ * namespace of a contract target is put before its path. The router would
+ * refuse a larger one at every run. The steps are already checked.
  */
-static const ApiserviceEndpoint *onlineTarget(const scriptId_t *id)
+static bool stepsFitTarget(const uint8_t *steps, size_t length, const target_t *target)
 {
-  const ApiserviceEndpoint *endpoint = findEndpoint(id);
-  return endpoint != NULL && apiserviceEndpointIsReady(endpoint) ? endpoint : NULL;
-}
-
-/**
- * True when every step's request fits the endpoint's maxRequest. The router
- * would refuse a larger one at every run. The steps are already checked.
- */
-static bool stepsFitEndpoint(const uint8_t *steps, size_t length,
-                             const ApiserviceEndpoint *endpoint)
-{
+  const size_t prefix = prefixLength(target);
   for (size_t at = 0u; at < length; at += 1u + steps[at]) {
-    if (steps[at] > endpoint->maxRequest) {
+    const size_t pathLength = prefix + steps[at + 3u];
+    if (steps[at] + prefix > target->endpoint->maxRequest || pathLength > UINT8_MAX ||
+        steps[at] + prefix > APISERVICE_LOCAL_MAX_MESSAGE) {
       return false;
     }
   }
@@ -1593,20 +1912,31 @@ static uint8_t replyNotOnline(ApiserviceLocalReply *reply)
                                    "target not online");
 }
 
+static uint8_t replyAccessDenied(ApiserviceLocalReply *reply)
+{
+  return apiserviceLocalReplyError(reply, APISERVICE_ERROR_ACCESS_DENIED,
+                                   "trusted link required for a step");
+}
+
 /**
  * Writing a step under a trusted-write namespace of the target needs a
- * trusted link, as sending it would. Replays and runs are trusted: under this
- * rule, every protected step in the store came over a trusted link. The steps
- * are already checked.
+ * trusted link, as sending it would. Every step of a contract target is under
+ * its contract. Replays and runs are trusted: under this rule, every
+ * protected step in the store came over a trusted link. The steps are already
+ * checked.
  * @return 0 when the steps may be written, or an error code with the reply set.
  */
-static uint8_t checkStepAccess(const uint8_t *steps, size_t length,
-                               const ApiserviceEndpoint *endpoint, bool trusted,
-                               ApiserviceLocalReply *reply)
+static uint8_t checkStepAccess(const uint8_t *steps, size_t length, const target_t *target,
+                               bool trusted, ApiserviceLocalReply *reply)
 {
   if (trusted) {
     return 0u;
   }
+  if (target->isContract) {
+    return (target->flags & APISERVICE_CONTRACT_TRUSTED_WRITE) != 0u ? replyAccessDenied(reply)
+                                                                     : 0u;
+  }
+  const ApiserviceEndpoint *endpoint = target->endpoint;
   size_t at = 0u;
   while (at < length) {
     step_t step;
@@ -1618,8 +1948,62 @@ static uint8_t checkStepAccess(const uint8_t *steps, size_t length,
       return replyNotOnline(reply);
     }
     if ((flags & APISERVICE_CONTRACT_TRUSTED_WRITE) != 0u) {
-      return apiserviceLocalReplyError(reply, APISERVICE_ERROR_ACCESS_DENIED,
-                                       "trusted link required for a step");
+      return replyAccessDenied(reply);
+    }
+  }
+  return 0u;
+}
+
+/**
+ * Check that the script's target is online: its endpoint is registered and
+ * ready, as the replay poll sees it; for a contract target, a ready endpoint
+ * serves the contract, and for one endpoint only one does. Scripts with steps
+ * are only written then, so settings such as a Wi-Fi network cannot be
+ * changed for a deck that is not there, nor sent to two. Deletes do not need
+ * it.
+ * @return 0 with *fingerprint set when not NULL, or an error code with the
+ *         reply set.
+ */
+static uint8_t checkTargetOnline(const scriptId_t *id, uint32_t *fingerprint,
+                                 ApiserviceLocalReply *reply)
+{
+  target_t first;
+  const uint8_t count = countTargets(id, &first);
+  if (count == 0u || !apiserviceEndpointIsReady(first.endpoint)) {
+    return replyNotOnline(reply);
+  }
+  if (id->isContract && !id->every && count > 1u) {
+    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_COMMAND_REJECTED,
+                                     "target ambiguous");
+  }
+  if (fingerprint != NULL) {
+    *fingerprint = targetsFingerprint(id);
+  }
+  return 0u;
+}
+
+/**
+ * Check the steps against every target of the script: each step must fit
+ * each target, then each must be allowed on each. The steps are already
+ * checked.
+ * @return 0 when the steps may be written, or an error code with the reply set.
+ */
+static uint8_t checkStepsForTargets(const scriptId_t *id, const uint8_t *steps, size_t length,
+                                    bool trusted, ApiserviceLocalReply *reply)
+{
+  uint16_t from = 0u;
+  target_t target;
+  while (nextTarget(id, &from, &target)) {
+    if (!stepsFitTarget(steps, length, &target)) {
+      return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
+                                       "step too large for target");
+    }
+  }
+  from = 0u;
+  while (nextTarget(id, &from, &target)) {
+    const uint8_t access = checkStepAccess(steps, length, &target, trusted, reply);
+    if (access != 0u) {
+      return access;
     }
   }
   return 0u;
@@ -1663,18 +2047,12 @@ static uint8_t cmdWrite(const ApiserviceLocalValue *argument, ApiserviceLocalRep
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
                                      "cannot target " APISERVICE_LOCAL_ENDPOINT_PATH);
   }
-  const ApiserviceEndpoint *endpoint = onlineTarget(&id);
-  if (endpoint == NULL) {
-    return replyNotOnline(reply);
+  uint8_t check = checkTargetOnline(&id, NULL, reply);
+  if (check == 0u) {
+    check = checkStepsForTargets(&id, steps, stepsLength, argument->trusted, reply);
   }
-  if (!stepsFitEndpoint(steps, stepsLength, endpoint)) {
-    return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
-                                     "step too large for target");
-  }
-  const uint8_t access = checkStepAccess(steps, stepsLength, endpoint, argument->trusted,
-                                         reply);
-  if (access != 0u) {
-    return access;
+  if (check != 0u) {
+    return check;
   }
   if (isSessionScript(&id)) {
     return replySessionOpen(reply);
@@ -1748,9 +2126,10 @@ static uint8_t cmdWriteBegin(const ApiserviceLocalValue *argument, ApiserviceLoc
     return apiserviceLocalReplyError(reply, APISERVICE_ERROR_INVALID_VALUE,
                                      "script too large");
   }
-  const ApiserviceEndpoint *endpoint = onlineTarget(&id);
-  if (endpoint == NULL) {
-    return replyNotOnline(reply);
+  uint32_t targets;
+  const uint8_t online = checkTargetOnline(&id, &targets, reply);
+  if (online != 0u) {
+    return online;
   }
   if (session.token != 0u) {
     return replySessionOpen(reply);
@@ -1781,7 +2160,7 @@ static uint8_t cmdWriteBegin(const ApiserviceLocalValue *argument, ApiserviceLoc
   }
   session.token = lastToken;
   session.slot = slot;
-  session.endpoint = endpoint;
+  session.targets = targets;
   session.idLength = (uint8_t)idLength;
   memcpy(session.id, id.bytes, idLength);
   session.size = size;
@@ -1826,15 +2205,28 @@ static uint8_t cmdWriteChunk(const ApiserviceLocalValue *argument, ApiserviceLoc
   if (stepCount == 0u) {
     return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, detail);
   }
-  if (!stepsFitEndpoint(steps, length, session.endpoint)) {
-    return failSession(reply, APISERVICE_ERROR_INVALID_VALUE, "step too large for target");
+  // The chunk is checked against the targets write_begin found: refuse when
+  // they changed since, such as a deck that came back with its contract
+  // mounted at another namespace. A second endpoint serving the contract of
+  // a script for one is "target ambiguous", as write_commit says. An
+  // endpoint target that is not ready keeps its fingerprint: its chunks are
+  // still taken, and write_commit checks it is online.
+  scriptId_t id;
+  (void)parseScriptId(session.id, session.idLength, &id, &detail);
+  if (targetsFingerprint(&id) != session.targets) {
+    uint32_t targets;
+    const uint8_t online = checkTargetOnline(&id, &targets, reply);
+    if (online != 0u) {
+      endSession(true);
+      return online;
+    }
+    return failSession(reply, APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
   }
-  const uint8_t access = checkStepAccess(steps, length, session.endpoint, argument->trusted,
-                                         reply);
-  if (access != 0u) {
+  const uint8_t check = checkStepsForTargets(&id, steps, length, argument->trusted, reply);
+  if (check != 0u) {
     // Ends the session like any refused chunk: nothing of it is kept.
     endSession(true);
-    return access;
+    return check;
   }
   char key[KEY_LENGTH];
   makeKey(key, session.slot);
@@ -1886,7 +2278,16 @@ static uint8_t cmdWriteCommit(const ApiserviceLocalValue *argument, ApiserviceLo
   scriptId_t id;
   const char *detail;
   (void)parseScriptId(session.id, session.idLength, &id, &detail);
-  if (onlineTarget(&id) == NULL) {
+  // The chunks were checked against the targets write_begin found: refuse
+  // when they changed since, such as a deck that came back with its contract
+  // mounted at another namespace.
+  uint32_t targets;
+  const uint8_t online = checkTargetOnline(&id, &targets, reply);
+  if (online != 0u) {
+    endSession(true);
+    return online;
+  }
+  if (targets != session.targets) {
     endSession(true);
     return replyNotOnline(reply);
   }
@@ -1960,7 +2361,7 @@ static uint8_t cmdRun(const ApiserviceLocalValue *argument, ApiserviceLocalReply
     uint8_t order[MAX_SCRIPTS];
     const uint8_t count = sortedSlots(order);
     for (uint8_t i = 0u; i < count; i++) {
-      runScript(&slots[order[i]]);
+      runSlot(&slots[order[i]]);
     }
     // Every script ran; the groups that do not fit the response are left
     // out, and storage.results still has them.
@@ -1983,7 +2384,7 @@ static uint8_t cmdRun(const ApiserviceLocalValue *argument, ApiserviceLocalReply
   }
   slot_t *slot = findSlot(&id);
   if (slot != NULL) {
-    runScript(slot);
+    runSlot(slot);
   }
   (void)appendResults(reply, &at, id.bytes, id.length, slot);
   return apiserviceLocalReplySetValue(reply, APISERVICE_TYPE_BYTES, (uint8_t)at);

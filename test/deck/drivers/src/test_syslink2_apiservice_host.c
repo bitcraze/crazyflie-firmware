@@ -32,6 +32,13 @@ bool syslink2_apiservice_channel_namespace_flags(const uint8_t *ns, size_t lengt
   *flags = 0u;
   return true;
 }
+bool syslink2_apiservice_channel_find_contract(const uint8_t *id, size_t length,
+                                               bccam_uart_apiservice_contract_t *contract) {
+  (void)id;
+  (void)length;
+  (void)contract;
+  return false;
+}
 void syslink2_apiservice_channel_open(void) { opens++; }
 bool syslink2_apiservice_channel_can_send(void) { return can_send; }
 syslink2_apiservice_send_result_t syslink2_apiservice_channel_send(

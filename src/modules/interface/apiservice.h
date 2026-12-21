@@ -53,8 +53,22 @@
 /** Number of assignable endpoint IDs. ID 0xff is reserved for "all". */
 #define APISERVICE_ENDPOINT_MAX 255u
 
+/** Longest contract ID, such as "bcCam.camera", that an endpoint can be found by. */
+#define APISERVICE_CONTRACT_ID_MAX_LENGTH 24u
+/** Longest namespace, one path segment, at which an endpoint mounts a contract. */
+#define APISERVICE_CONTRACT_NAMESPACE_MAX_LENGTH 24u
+
 typedef struct ApiserviceEndpoint ApiserviceEndpoint;
 typedef struct ApiserviceRequest ApiserviceRequest;
+
+/** Where an endpoint mounts a contract, see apiserviceEndpointFindContract(). */
+typedef struct {
+  uint8_t ns[APISERVICE_CONTRACT_NAMESPACE_MAX_LENGTH];  ///< Not NUL-terminated.
+  uint8_t nsLength;
+  uint8_t major;
+  uint8_t minor;
+  uint8_t flags;                ///< APISERVICE_CONTRACT_* bits.
+} ApiserviceContract;
 
 // ---- Provider side: implemented by a deck driver ----
 
@@ -83,6 +97,15 @@ typedef struct {
    */
   bool (*namespaceFlags)(const ApiserviceEndpoint *endpoint, const uint8_t *ns,
                          size_t length, uint8_t *flags);
+  /**
+   * Optional. Where the endpoint mounts the contract id[0..length), such as
+   * "bcCam.camera": true with *contract set when it serves it, false when it
+   * does not, or does not know its contracts now. Cheap, non-blocking,
+   * callable from any task. NULL for an endpoint that cannot be found by
+   * contract.
+   */
+  bool (*findContract)(const ApiserviceEndpoint *endpoint, const uint8_t *id,
+                       size_t length, ApiserviceContract *contract);
 } ApiserviceEndpointOps;
 
 /**
@@ -146,6 +169,18 @@ bool apiserviceEndpointIsReady(const ApiserviceEndpoint *endpoint);
 bool apiserviceEndpointPathFlags(const ApiserviceEndpoint *endpoint,
                                  const uint8_t *path, size_t length,
                                  uint8_t *flags);
+
+/**
+ * Where the endpoint mounts the contract id[0..length). Asks the provider's
+ * findContract, see ApiserviceEndpointOps.
+ *
+ * @return true with *contract set when the endpoint serves the contract now;
+ *         false when it does not, does not know its contracts now, or has no
+ *         such op.
+ */
+bool apiserviceEndpointFindContract(const ApiserviceEndpoint *endpoint,
+                                    const uint8_t *id, size_t length,
+                                    ApiserviceContract *contract);
 
 // ---- Originator side ----
 

@@ -37,6 +37,11 @@
 #include <stdio.h>
 #include <string.h>
 
+// newlib's value, the wire value; a host may lack it.
+#ifndef ENOTUNIQ
+#define ENOTUNIQ 80
+#endif
+
 #include "apiservice.h"
 #include "apiservice_local.h"
 #include "apiservice_protocol.h" // @NO_MODULE
@@ -238,8 +243,19 @@ static unsigned entryCount(void) {
 
 // ---- Fake endpoints ----
 
+/** A contract a fake endpoint serves, found by its ID. */
+typedef struct {
+  const char *id;
+  const char *ns;
+  uint8_t major;
+  uint8_t minor;
+  uint8_t flags;
+} FakeContract;
+
 typedef struct {
   bool ready;
+  FakeContract contracts[2];
+  uint8_t contractCount;
   bool hold;             ///< Accept and never complete.
   unsigned errorOnCall;  ///< 1-based submit answered with ERROR errorCode.
   uint8_t errorCode;
@@ -330,11 +346,38 @@ static bool fakeNamespaceFlags(const ApiserviceEndpoint *endpoint, const uint8_t
   return !fake->contractsUnknown;
 }
 
+/** As the Camera Deck: the contracts are only known while ready. */
+static bool fakeFindContract(const ApiserviceEndpoint *endpoint, const uint8_t *id,
+                             size_t length, ApiserviceContract *contract) {
+  const FakeProvider *fake = endpoint->context;
+  if (!fake->ready || fake->contractsUnknown) {
+    return false;
+  }
+  for (uint8_t i = 0; i < fake->contractCount; i++) {
+    const FakeContract *candidate = &fake->contracts[i];
+    if (strlen(candidate->id) == length && memcmp(candidate->id, id, length) == 0) {
+      memcpy(contract->ns, candidate->ns, strlen(candidate->ns));
+      contract->nsLength = (uint8_t)strlen(candidate->ns);
+      contract->major = candidate->major;
+      contract->minor = candidate->minor;
+      contract->flags = candidate->flags;
+      return true;
+    }
+  }
+  return false;
+}
+
 static const ApiserviceEndpointOps fakeOps = {
   .isReady = fakeIsReady,
   .submit = fakeSubmit,
   .namespaceFlags = fakeNamespaceFlags,
+  .findContract = fakeFindContract,
 };
+
+/** The fake Camera Deck's contracts. */
+static const FakeContract cameraContract = {"bcCam.camera", "camera", 1u, 2u, 0u};
+static const FakeContract wifiContract = {"wifi", "wifi", 0u, 1u,
+                                          APISERVICE_CONTRACT_TRUSTED_WRITE};
 
 static void initEndpoint(ApiserviceEndpoint *endpoint, const char *path, FakeProvider *fake) {
   memset(endpoint, 0, sizeof(*endpoint));
@@ -388,6 +431,30 @@ static void scriptId(Buffer *buffer, const char *path, const char *name) {
   append(buffer, path, strlen(path));
   appendByte(buffer, (uint8_t)strlen(name));
   append(buffer, name, strlen(name));
+}
+
+/** A contract target: [type, id_len, contract_id, major, minor, name_len, name]. */
+static void contractScriptIdOfType(Buffer *buffer, uint8_t type, const char *contract,
+                                   uint8_t major, uint8_t minor, const char *name) {
+  appendByte(buffer, type);
+  appendByte(buffer, (uint8_t)strlen(contract));
+  append(buffer, contract, strlen(contract));
+  appendByte(buffer, major);
+  appendByte(buffer, minor);
+  appendByte(buffer, (uint8_t)strlen(name));
+  append(buffer, name, strlen(name));
+}
+
+/** A contract target for one endpoint (0x01). */
+static void contractScriptId(Buffer *buffer, const char *contract, uint8_t major, uint8_t minor,
+                             const char *name) {
+  contractScriptIdOfType(buffer, 0x01, contract, major, minor, name);
+}
+
+/** A contract target for every endpoint (0x02). */
+static void everyScriptId(Buffer *buffer, const char *contract, uint8_t major, uint8_t minor,
+                          const char *name) {
+  contractScriptIdOfType(buffer, 0x02, contract, major, minor, name);
 }
 
 /** A SET step with a u8 value. */
@@ -716,6 +783,9 @@ void setUp(void) {
   apiserviceStorageInit();
   apiserviceLocalInit();
   initEndpoint(&camEndpoint, "deck:bcCam", &cam);
+  cam.contracts[0] = cameraContract;
+  cam.contracts[1] = wifiContract;
+  cam.contractCount = 2u;
   initEndpoint(&otherEndpoint, "deck:aaa", &other);
   TEST_ASSERT_EQUAL(0, apiserviceEndpointRegister(&camEndpoint));
   TEST_ASSERT_EQUAL(0, apiserviceEndpointRegister(&otherEndpoint));
@@ -739,11 +809,11 @@ void testContractGoldenBytes(void) {
   TEST_ASSERT_EQUAL_UINT8(1u, count[0]);
   const uint8_t index = 0u;
   request(APISERVICE_KIND_CMD, "meta.contract", APISERVICE_TYPE_U8, &index, 1u);
-  // storage 0.2, not trusted-write.
+  // storage 0.3, not trusted-write.
   const uint8_t expected[] = {
     7u, 's', 't', 'o', 'r', 'a', 'g', 'e',
     7u, 's', 't', 'o', 'r', 'a', 'g', 'e',
-    0u, 2u, 0x00,
+    0u, 3u, 0x00,
   };
   assertBytes(expected, sizeof(expected));
 }
@@ -806,16 +876,29 @@ void testReadUnknownScriptIsCrcZeroWithoutSteps(void) {
   assertRead(camDefault, sizeof(camDefault), NULL);
 }
 
-void testContractTargetIsRefused(void) {
-  const uint8_t contractId[] = {0x01, 0x03, 'a', '.', 'b', 0x00};
-  Buffer steps = goldenSteps();
-  writeScript(contractId, sizeof(contractId), &steps);
-  assertError(APISERVICE_ERROR_INVALID_VALUE, "contract targets are not supported yet");
+void testBadContractIdsAreInvalid(void) {
+  const Buffer steps = goldenSteps();
+  // No version after the contract ID: a delete, so nothing follows it.
+  const uint8_t noVersion[] = {0x01, 0x03, 'a', '.', 'b', 0x00};
+  writeScript(noVersion, sizeof(noVersion), NULL);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "bad contract id");
+  const uint8_t empty[] = {0x01, 0x00, 0x01, 0x00, 0x00};
+  writeScript(empty, sizeof(empty), &steps);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "bad contract id");
+  // 25 bytes, one more than the longest contract ID.
+  Buffer tooLong = {.length = 0};
+  contractScriptId(&tooLong, "a234567890123456789012345", 1u, 0u, "");
+  writeScript(tooLong.bytes, tooLong.length, &steps);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "bad contract id");
+  Buffer badName = {.length = 0};
+  contractScriptId(&badName, "bcCam.camera", 1u, 0u, "Settings");
+  writeScript(badName.bytes, badName.length, &steps);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "bad script name");
 }
 
 void testBadScriptIdsAreInvalid(void) {
   const Buffer steps = goldenSteps();
-  const uint8_t unknownTarget[] = {0x02, 0x01, 'a', 0x00};
+  const uint8_t unknownTarget[] = {0x03, 0x01, 'a', 0x00};
   writeScript(unknownTarget, sizeof(unknownTarget), &steps);
   assertError(APISERVICE_ERROR_INVALID_VALUE, NULL);
 
@@ -1442,9 +1525,9 @@ void testMalformedWriteToAnOfflineTargetIsStillInvalid(void) {
   append(&bad, truncatedStep, sizeof(truncatedStep));
   writeScript(camDefault, sizeof(camDefault), &bad);
   assertError(APISERVICE_ERROR_INVALID_VALUE, NULL);
-  const uint8_t contractId[] = {0x01, 0x03, 'a', '.', 'b', 0x00};
-  writeScript(contractId, sizeof(contractId), NULL);
-  assertError(APISERVICE_ERROR_INVALID_VALUE, "contract targets are not supported yet");
+  const uint8_t unknownTarget[] = {0x03, 0x01, 'a', 0x00};
+  writeScript(unknownTarget, sizeof(unknownTarget), NULL);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "unknown target type");
 }
 
 // ---- Boot ----
@@ -2537,9 +2620,9 @@ void testTheOldScriptStaysLiveUntilTheCommit(void) {
 }
 
 void testBeginChecksInOrder(void) {
-  const uint8_t contractId[] = {0x01, 0x03, 'a', '.', 'b', 0x00};
-  beginWriteRaw(contractId, sizeof(contractId), 10u);
-  assertError(APISERVICE_ERROR_INVALID_VALUE, "contract targets are not supported yet");
+  const uint8_t badContract[] = {0x01, 0x00, 0x01, 0x00, 0x00};
+  beginWriteRaw(badContract, sizeof(badContract), 10u);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "bad contract id");
   Buffer local = {.length = 0};
   scriptId(&local, "cf:stm32", "");
   beginWriteRaw(local.bytes, local.length, 10u);
@@ -3097,4 +3180,649 @@ void testTrustedChunksWithAProtectedStepAreStored(void) {
   const Buffer steps = wifiSteps();
   streamScript(camDefault, sizeof(camDefault), &steps);
   assertRead(camDefault, sizeof(camDefault), &steps);
+}
+
+// ---- Contract targets ----
+
+/** Script "settings" for bcCam.camera 1.0, which the fake Camera Deck serves at 1.2. */
+static Buffer cameraSettingsId(void) {
+  Buffer id = {.length = 0};
+  contractScriptId(&id, "bcCam.camera", 1u, 0u, "settings");
+  return id;
+}
+
+/** A step with a path relative to the contract's namespace. */
+static Buffer relativeSteps(void) {
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "auto_exposure_target", 0, 120u);
+  return steps;
+}
+
+/** The fake got a SET of a u8 at path as its index'th request. */
+static void assertSentU8(const FakeProvider *fake, unsigned index, const char *path,
+                         uint8_t value) {
+  const uint8_t *message = fake->messages[index];
+  const size_t pathLength = strlen(path);
+  TEST_ASSERT_EQUAL_UINT(3u + pathLength + 3u, fake->lengths[index]);
+  TEST_ASSERT_EQUAL_HEX8(APISERVICE_KIND_SET, message[0]);
+  TEST_ASSERT_EQUAL_UINT8(pathLength, message[2]);
+  TEST_ASSERT_EQUAL_MEMORY(path, &message[3], pathLength);
+  const uint8_t tlv[] = {APISERVICE_TYPE_U8, 1u, value};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(tlv, &message[3u + pathLength], sizeof(tlv));
+}
+
+void testContractScriptIsWrittenListedAndReadAsStored(void) {
+  const Buffer id = cameraSettingsId();
+  const Buffer steps = relativeSteps();
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+  TEST_ASSERT_EQUAL_UINT8(1u, getCount());
+  // The steps are kept as written: without the namespace.
+  assertRead(id.bytes, id.length, &steps);
+  request(APISERVICE_KIND_CMD, "storage.list", -1, NULL, 0u);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  TEST_ASSERT_EQUAL_UINT(id.length + 6u, length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(id.bytes, data, id.length);
+  TEST_ASSERT_EQUAL_UINT16(BUDGET - costOf(id.length, steps.length), getU16Value("storage.free"));
+}
+
+void testContractScriptReplaysUnderTheNamespace(void) {
+  const Buffer id = cameraSettingsId();
+  const Buffer steps = relativeSteps();
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+
+  poll();
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  assertSentU8(&cam, 0u, "camera.auto_exposure_target", 120u);
+  TEST_ASSERT_EQUAL_UINT(0u, other.submits);
+  TEST_ASSERT_EQUAL_UINT(0u, extra.submits);
+
+  results(id.bytes, id.length);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record ok[] = {{0, camEndpoint.id, 0, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, id.bytes, id.length, ok, 1u), length);
+}
+
+void testContractVersionMustMatchTheEndpoint(void) {
+  // The fake Camera Deck serves bcCam.camera 1.2: the same major, and a minor
+  // up to 2.
+  const struct {
+    uint8_t major;
+    uint8_t minor;
+    bool online;
+  } cases[] = {{1u, 0u, true}, {1u, 2u, true}, {1u, 3u, false}, {0u, 2u, false}, {2u, 0u, false}};
+  const Buffer steps = relativeSteps();
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    Buffer id = {.length = 0};
+    contractScriptId(&id, "bcCam.camera", cases[i].major, cases[i].minor, "");
+    writeScript(id.bytes, id.length, &steps);
+    if (cases[i].online) {
+      assertOk();
+    } else {
+      assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT8(2u, getCount());
+}
+
+void testContractScriptDoesNotReplayToAnOlderMinor(void) {
+  Buffer id = {.length = 0};
+  contractScriptId(&id, "bcCam.camera", 1u, 2u, "");
+  const Buffer steps = relativeSteps();
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+
+  // The deck came back with an older firmware.
+  cam.contracts[0].minor = 1u;
+  poll();
+  TEST_ASSERT_EQUAL_UINT(0u, cam.submits);
+
+  // And with a newer one.
+  cam.contracts[0].minor = 3u;
+  cam.ready = false;
+  poll();
+  cam.ready = true;
+  poll();
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+}
+
+void testContractNotServedIsNotOnlineButDeletes(void) {
+  const Buffer steps = relativeSteps();
+  Buffer unknown = {.length = 0};
+  contractScriptId(&unknown, "nothing", 0u, 1u, "");
+  writeScript(unknown.bytes, unknown.length, &steps);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+
+  const Buffer id = cameraSettingsId();
+  cam.contractsUnknown = true;
+  writeScript(id.bytes, id.length, &steps);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  cam.contractsUnknown = false;
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+
+  // A delete does not need the target.
+  cam.ready = false;
+  writeScript(id.bytes, id.length, NULL);
+  assertOk();
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testContractStepMustFitWithItsNamespace(void) {
+  // A step of 7 bytes after its len; "camera." adds 7.
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "x", 0, 1u);
+  const Buffer id = cameraSettingsId();
+  camEndpoint.maxRequest = 7u + 6u;
+  writeScript(id.bytes, id.length, &steps);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "step too large for target");
+  // The same step for the endpoint itself fits.
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  camEndpoint.maxRequest = 7u + 7u;
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+}
+
+void testUntrustedWriteForATrustedWriteContractIsDenied(void) {
+  Buffer wifi = {.length = 0};
+  contractScriptId(&wifi, "wifi", 0u, 1u, "");
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "channel", 0, 6u);
+  requestTrusted = false;
+  writeScript(wifi.bytes, wifi.length, &steps);
+  assertError(APISERVICE_ERROR_ACCESS_DENIED, "trusted link required for a step");
+  // bcCam.camera is not trusted-write.
+  const Buffer id = cameraSettingsId();
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+  requestTrusted = true;
+  writeScript(wifi.bytes, wifi.length, &steps);
+  assertOk();
+  TEST_ASSERT_EQUAL_UINT8(2u, getCount());
+}
+
+void testUntrustedChunkForATrustedWriteContractEndsTheSession(void) {
+  Buffer wifi = {.length = 0};
+  contractScriptId(&wifi, "wifi", 0u, 1u, "");
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "channel", 0, 6u);
+  requestTrusted = false;
+  const uint8_t token = beginWrite(wifi.bytes, wifi.length, steps.length);
+  writeChunk(token, 0u, steps.bytes, steps.length);
+  assertError(APISERVICE_ERROR_ACCESS_DENIED, "trusted link required for a step");
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testStreamedContractScriptReplaysUnderTheNamespace(void) {
+  // Three steps: 200, 200 and 100 bytes, each SET x with a bytes value.
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 500u);
+  const Buffer id = cameraSettingsId();
+  streamScript(id.bytes, id.length, &steps);
+  assertReadPaged(id.bytes, id.length, &steps);
+
+  poll();
+  TEST_ASSERT_EQUAL_UINT(3u, cam.submits);
+  for (unsigned i = 0; i < 3u; i++) {
+    TEST_ASSERT_EQUAL_UINT8(8u, cam.messages[i][2]);
+    TEST_ASSERT_EQUAL_MEMORY("camera.x", &cam.messages[i][3], 8u);
+    TEST_ASSERT_EQUAL_HEX8(APISERVICE_TYPE_BYTES, cam.messages[i][11]);
+  }
+  // 199 bytes stored, 7 more with the namespace.
+  TEST_ASSERT_EQUAL_UINT(206u, cam.lengths[0]);
+}
+
+void testCommitIsRefusedWhenTheContractMovedDuringTheSession(void) {
+  const Buffer id = cameraSettingsId();
+  const Buffer old = relativeSteps();
+  writeScript(id.bytes, id.length, &old);
+  assertOk();
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 500u);
+  const uint8_t token = beginWrite(id.bytes, id.length, steps.length);
+  writeChunks(token, &steps);
+
+  // The deck restarted and now mounts bcCam.camera at another namespace: the
+  // chunks were checked for "camera.".
+  cam.contracts[0].ns = "cam";
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+
+  // The old script is kept, and the session has ended.
+  assertRead(id.bytes, id.length, &old);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+}
+
+void testCommitIsRefusedWhenTheContractFlagsChangedDuringTheSession(void) {
+  const Buffer id = cameraSettingsId();
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 500u);
+  requestTrusted = false;
+  const uint8_t token = beginWrite(id.bytes, id.length, steps.length);
+  writeChunks(token, &steps);
+
+  // Now trusted-write: the chunks were allowed over this untrusted link.
+  cam.contracts[0].flags = APISERVICE_CONTRACT_TRUSTED_WRITE;
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testContractScriptsReplayBeforeEndpointScripts(void) {
+  Buffer contractSteps = {.length = 0};
+  setStepU8(&contractSteps, "first", 0, 1u);
+  Buffer endpointSteps = {.length = 0};
+  setStepU8(&endpointSteps, "camera.second", 0, 2u);
+  const Buffer id = cameraSettingsId();
+  writeScript(camDefault, sizeof(camDefault), &endpointSteps);
+  assertOk();
+  writeScript(id.bytes, id.length, &contractSteps);
+  assertOk();
+  boot();
+
+  poll();
+  TEST_ASSERT_EQUAL_UINT(2u, cam.submits);
+  assertSentU8(&cam, 0u, "camera.first", 1u);
+  assertSentU8(&cam, 1u, "camera.second", 2u);
+
+  request(APISERVICE_KIND_CMD, "storage.list", -1, NULL, 0u);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(id.bytes, data, id.length);
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(camDefault, &data[id.length + 6u], sizeof(camDefault));
+}
+
+void testRunContractScriptWithoutAnEndpointIsNotFound(void) {
+  const Buffer id = cameraSettingsId();
+  const Buffer steps = relativeSteps();
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+
+  cam.ready = false;
+  runScript(id.bytes, id.length);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record notFound[] = {{0, 0xff, ENOENT, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, id.bytes, id.length, notFound, 1u), length);
+  TEST_ASSERT_EQUAL_UINT(0u, cam.submits);
+
+  cam.ready = true;
+  runScript(id.bytes, id.length);
+  data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record ok[] = {{0, camEndpoint.id, 0, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, id.bytes, id.length, ok, 1u), length);
+  assertSentU8(&cam, 0u, "camera.auto_exposure_target", 120u);
+}
+
+void testContractScriptsAreKeptAtBoot(void) {
+  const Buffer id = cameraSettingsId();
+  const Buffer steps = relativeSteps();
+  writeScript(id.bytes, id.length, &steps);
+  assertOk();
+  boot();
+  TEST_ASSERT_EQUAL_UINT8(1u, getCount());
+  assertRead(id.bytes, id.length, &steps);
+}
+
+void testConsoleLineNamesTheContractAndVersion(void) {
+  lineCount = 0u;
+  apiserviceStorageSetPrintHookForTest(capture);
+  const Buffer id = cameraSettingsId();
+  const Buffer steps = relativeSteps();
+  writeScript(id.bytes, id.length, &steps);
+  runScript(id.bytes, id.length);
+  TEST_ASSERT_EQUAL_UINT(1u, lineCount);
+  TEST_ASSERT_EQUAL_STRING("bcCam.camera 1.0 \"settings\": 1 step OK\n", lines[0]);
+}
+
+// ---- Contract targets for one endpoint, or for every endpoint ----
+
+/** The fake other deck serves bcCam.camera 1.2 too, at namespace ns. */
+static FakeContract otherCamera;
+
+static void otherServesTheCamera(const char *ns, uint8_t flags) {
+  otherCamera = cameraContract;
+  otherCamera.ns = ns;
+  otherCamera.flags = flags;
+  other.contracts[0] = otherCamera;
+  other.contractCount = 1u;
+}
+
+/** The default script of bcCam.camera 1.0, for every endpoint. */
+static Buffer everyCameraId(void) {
+  Buffer id = {.length = 0};
+  everyScriptId(&id, "bcCam.camera", 1u, 0u, "");
+  return id;
+}
+
+void testEveryTargetIsListedBeforeTheOthers(void) {
+  const Buffer steps = relativeSteps();
+  const Buffer every = everyCameraId();
+  const Buffer one = cameraSettingsId();
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+  writeScript(one.bytes, one.length, &steps);
+  assertOk();
+  writeScript(camDefault, sizeof(camDefault), &steps);
+  assertOk();
+  assertRead(every.bytes, every.length, &steps);
+
+  request(APISERVICE_KIND_CMD, "storage.list", -1, NULL, 0u);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  // Each entry is its script_id and 6 bytes: every, then one, then endpoint.
+  size_t at = 0u;
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(every.bytes, &data[at], every.length);
+  at += every.length + 6u;
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(one.bytes, &data[at], one.length);
+  at += one.length + 6u;
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(camDefault, &data[at], sizeof(camDefault));
+  TEST_ASSERT_EQUAL_UINT(at + sizeof(camDefault) + 6u, length);
+}
+
+void testOneTargetIsRefusedWhileSeveralServeIt(void) {
+  otherServesTheCamera("cam", 0u);
+  const Buffer steps = relativeSteps();
+  const Buffer one = cameraSettingsId();
+  writeScript(one.bytes, one.length, &steps);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target ambiguous");
+  beginWriteRaw(one.bytes, one.length, steps.length);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target ambiguous");
+  // For every endpoint, it is fine.
+  const Buffer every = everyCameraId();
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+  // And once the other deck is gone, so is the one target.
+  other.ready = false;
+  writeScript(one.bytes, one.length, &steps);
+  assertOk();
+}
+
+void testOneTargetIsNotReplayedWhenBothComeUpTogether(void) {
+  const Buffer steps = relativeSteps();
+  const Buffer one = cameraSettingsId();
+  writeScript(one.bytes, one.length, &steps);
+  assertOk();
+  otherServesTheCamera("cam", 0u);
+  boot();
+  lineCount = 0u;
+  apiserviceStorageSetPrintHookForTest(capture);
+
+  poll();
+  TEST_ASSERT_EQUAL_UINT(0u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT(0u, other.submits);
+  results(one.bytes, one.length);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record ambiguous[] = {{0, 0xff, ENOTUNIQ, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, one.bytes, one.length, ambiguous, 1u), length);
+  // Once for each deck that came up.
+  TEST_ASSERT_EQUAL_UINT(2u, lineCount);
+  TEST_ASSERT_EQUAL_STRING("bcCam.camera 1.0 \"settings\": served by several endpoints, not run\n",
+                           lines[0]);
+}
+
+void testOneTargetSkipsASecondDeckThatComesUpLater(void) {
+  const Buffer steps = relativeSteps();
+  const Buffer one = cameraSettingsId();
+  writeScript(one.bytes, one.length, &steps);
+  assertOk();
+  poll();
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+
+  // A second deck with the contract comes up: it does not get the script.
+  otherServesTheCamera("cam", 0u);
+  other.ready = false;
+  poll();
+  other.ready = true;
+  poll();
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT(0u, other.submits);
+}
+
+void testRunOfOneTargetWhileSeveralServeSendsNothing(void) {
+  const Buffer steps = relativeSteps();
+  const Buffer one = cameraSettingsId();
+  writeScript(one.bytes, one.length, &steps);
+  assertOk();
+  otherServesTheCamera("cam", 0u);
+
+  runScript(one.bytes, one.length);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record ambiguous[] = {{0, 0xff, ENOTUNIQ, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, one.bytes, one.length, ambiguous, 1u), length);
+  TEST_ASSERT_EQUAL_UINT(0u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT(0u, other.submits);
+}
+
+void testEveryTargetReplaysToEachEndpointUnderItsNamespace(void) {
+  otherServesTheCamera("cam", 0u);
+  const Buffer steps = relativeSteps();
+  const Buffer every = everyCameraId();
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+
+  poll();
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  assertSentU8(&cam, 0u, "camera.auto_exposure_target", 120u);
+  TEST_ASSERT_EQUAL_UINT(1u, other.submits);
+  assertSentU8(&other, 0u, "cam.auto_exposure_target", 120u);
+}
+
+void testEveryTargetStepMustFitEachEndpoint(void) {
+  otherServesTheCamera("cam", 0u);
+  // SET x u8 is 7 bytes: 14 under "camera.", 11 under "cam.".
+  Buffer steps = {.length = 0};
+  setStepU8(&steps, "x", 0, 1u);
+  const Buffer every = everyCameraId();
+  otherEndpoint.maxRequest = 10u;
+  writeScript(every.bytes, every.length, &steps);
+  assertError(APISERVICE_ERROR_INVALID_VALUE, "step too large for target");
+  otherEndpoint.maxRequest = 11u;
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+}
+
+void testEveryTargetNeedsATrustedLinkWhenAnyEndpointProtectsTheContract(void) {
+  otherServesTheCamera("cam", APISERVICE_CONTRACT_TRUSTED_WRITE);
+  const Buffer steps = relativeSteps();
+  const Buffer every = everyCameraId();
+  requestTrusted = false;
+  writeScript(every.bytes, every.length, &steps);
+  assertError(APISERVICE_ERROR_ACCESS_DENIED, "trusted link required for a step");
+  requestTrusted = true;
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+}
+
+void testRunOfEveryTargetKeepsTheFirstFailure(void) {
+  otherServesTheCamera("cam", 0u);
+  const Buffer steps = relativeSteps();
+  const Buffer every = everyCameraId();
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+
+  // The Camera Deck, first by catalog ID, fails; the other deck takes it.
+  cam.errorOnCall = 1u;
+  cam.errorCode = APISERVICE_ERROR_INVALID_VALUE;
+  runScript(every.bytes, every.length);
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT(1u, other.submits);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record camFailed[] = {{0, camEndpoint.id, 0, APISERVICE_ERROR_INVALID_VALUE}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, every.bytes, every.length, camFailed, 1u), length);
+
+  // Both take it: the results are the last run's.
+  runScript(every.bytes, every.length);
+  data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record otherOk[] = {{0, otherEndpoint.id, 0, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, every.bytes, every.length, otherOk, 1u), length);
+}
+
+void testEveryTargetSessionEndsWhenAnotherEndpointStartsServing(void) {
+  Buffer steps = {.length = 0};
+  fillSteps(&steps, 500u);
+  const Buffer every = everyCameraId();
+  const uint8_t token = beginWrite(every.bytes, every.length, steps.length);
+  writeChunk(token, 0u, steps.bytes, chunkAt(&steps, 0u));
+  assertOk();
+
+  // A second deck with the contract comes up: the next chunk was not checked
+  // against it.
+  otherServesTheCamera("cam", 0u);
+  const size_t at = chunkAt(&steps, 0u);
+  writeChunk(token, at, &steps.bytes[at], chunkAt(&steps, at));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testRunOfEveryTargetKeepsAFailureOnALaterEndpoint(void) {
+  otherServesTheCamera("cam", 0u);
+  const Buffer steps = relativeSteps();
+  const Buffer every = everyCameraId();
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+
+  // The Camera Deck, first by catalog ID, takes it; the other deck fails.
+  other.errorOnCall = 1u;
+  other.errorCode = APISERVICE_ERROR_INVALID_VALUE;
+  runScript(every.bytes, every.length);
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  TEST_ASSERT_EQUAL_UINT(1u, other.submits);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record otherFailed[] = {{0, otherEndpoint.id, 0, APISERVICE_ERROR_INVALID_VALUE}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, every.bytes, every.length, otherFailed, 1u), length);
+}
+
+/** A script for one endpoint, large enough for a session of several chunks. */
+static uint8_t beginOneTargetSession(Buffer *steps) {
+  fillSteps(steps, 500u);
+  const Buffer one = cameraSettingsId();
+  const uint8_t token = beginWrite(one.bytes, one.length, steps->length);
+  writeChunk(token, 0u, steps->bytes, chunkAt(steps, 0u));
+  assertOk();
+  return token;
+}
+
+void testOneTargetSessionChunkIsAmbiguousWhenASecondDeckServesIt(void) {
+  Buffer steps = {.length = 0};
+  const uint8_t token = beginOneTargetSession(&steps);
+
+  otherServesTheCamera("cam", 0u);
+  const size_t at = chunkAt(&steps, 0u);
+  writeChunk(token, at, &steps.bytes[at], chunkAt(&steps, at));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target ambiguous");
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "no write session");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testOneTargetSessionCommitIsAmbiguousWhenASecondDeckServesIt(void) {
+  Buffer steps = {.length = 0};
+  const uint8_t token = beginOneTargetSession(&steps);
+  size_t at = chunkAt(&steps, 0u);
+  while (at < steps.length) {
+    const size_t length = chunkAt(&steps, at);
+    writeChunk(token, at, &steps.bytes[at], length);
+    assertOk();
+    at += length;
+  }
+
+  otherServesTheCamera("cam", 0u);
+  writeCommit(token, crc32CalculateBuffer(steps.bytes, steps.length));
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target ambiguous");
+  TEST_ASSERT_EQUAL_UINT8(0u, getCount());
+}
+
+void testMajorZeroContractNeedsTheExactMinor(void) {
+  // The fake Camera Deck serves wifi 0.1.
+  const Buffer steps = relativeSteps();
+  Buffer older = {.length = 0};
+  contractScriptId(&older, "wifi", 0u, 0u, "");
+  writeScript(older.bytes, older.length, &steps);
+  assertError(APISERVICE_ERROR_COMMAND_REJECTED, "target not online");
+
+  Buffer exact = {.length = 0};
+  contractScriptId(&exact, "wifi", 0u, 1u, "");
+  writeScript(exact.bytes, exact.length, &steps);
+  assertOk();
+  runScript(exact.bytes, exact.length);
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+  assertSentU8(&cam, 0u, "wifi.auto_exposure_target", 120u);
+
+  // A deck at wifi 0.2 does not serve it.
+  cam.contracts[1].minor = 2u;
+  runScript(exact.bytes, exact.length);
+  size_t length;
+  const uint8_t *data = valueData(APISERVICE_TYPE_BYTES, &length);
+  const Record notFound[] = {{0, 0xff, ENOENT, 0}};
+  TEST_ASSERT_EQUAL_UINT(assertGroup(data, exact.bytes, exact.length, notFound, 1u), length);
+  TEST_ASSERT_EQUAL_UINT(1u, cam.submits);
+}
+
+void testReplayRunsEveryThenOneByVersionThenEndpointScripts(void) {
+  Buffer endpointSteps = {.length = 0};
+  setStepU8(&endpointSteps, "camera.d", 0, 4u);
+  Buffer newerSteps = {.length = 0};
+  setStepU8(&newerSteps, "c", 0, 3u);
+  Buffer oneSteps = {.length = 0};
+  setStepU8(&oneSteps, "b", 0, 2u);
+  Buffer everySteps = {.length = 0};
+  setStepU8(&everySteps, "a", 0, 1u);
+  Buffer newer = {.length = 0};
+  contractScriptId(&newer, "bcCam.camera", 1u, 1u, "");
+  const Buffer one = cameraSettingsId();
+  const Buffer every = everyCameraId();
+  // Written in the reverse of the replay order.
+  writeScript(camDefault, sizeof(camDefault), &endpointSteps);
+  assertOk();
+  writeScript(newer.bytes, newer.length, &newerSteps);
+  assertOk();
+  writeScript(one.bytes, one.length, &oneSteps);
+  assertOk();
+  writeScript(every.bytes, every.length, &everySteps);
+  assertOk();
+  boot();
+
+  poll();
+  // Every, then one: 1.0 "settings" before 1.1 "", by version first; then the
+  // endpoint's own script.
+  TEST_ASSERT_EQUAL_UINT(4u, cam.submits);
+  assertSentU8(&cam, 0u, "camera.a", 1u);
+  assertSentU8(&cam, 1u, "camera.b", 2u);
+  assertSentU8(&cam, 2u, "camera.c", 3u);
+  assertSentU8(&cam, 3u, "camera.d", 4u);
+}
+
+void testConsoleLineNamesAnEveryTarget(void) {
+  lineCount = 0u;
+  apiserviceStorageSetPrintHookForTest(capture);
+  const Buffer every = everyCameraId();
+  const Buffer steps = relativeSteps();
+  writeScript(every.bytes, every.length, &steps);
+  runScript(every.bytes, every.length);
+  TEST_ASSERT_EQUAL_UINT(1u, lineCount);
+  TEST_ASSERT_EQUAL_STRING("bcCam.camera 1.0 every \"\": 1 step OK\n", lines[0]);
+}
+
+void testEveryTargetsAreKeptAtBoot(void) {
+  const Buffer every = everyCameraId();
+  const Buffer steps = relativeSteps();
+  writeScript(every.bytes, every.length, &steps);
+  assertOk();
+  boot();
+  TEST_ASSERT_EQUAL_UINT8(1u, getCount());
+  assertRead(every.bytes, every.length, &steps);
 }
