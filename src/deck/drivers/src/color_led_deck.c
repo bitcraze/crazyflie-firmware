@@ -508,7 +508,7 @@ static void task(void *param) {
           (uint8_t)(desiredColor >> 8),
           (uint8_t)(desiredColor)
         };
-        float tFade = ctx->tFade;
+        float tFade = lightSignal.active ? 0.0f : ctx->tFade;
         if (!isfinite(tFade) || tFade < 0.0f) {
           tFade = 0.0f;
         } else if (tFade > COLORLED_MAX_FADE_SECONDS) {
