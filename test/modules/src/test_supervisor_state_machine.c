@@ -686,6 +686,28 @@ void testFirstValidTransitionIsChosen(void) {
   TEST_ASSERT_EQUAL(expected, actual);
 }
 
+void testEmergencyStopWhenLandedLeavesLanded(void) {
+  // Fixture
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_EMERGENCY_STOP;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateLanded, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateExceptFreeFall, actual);
+}
+
+void testEmergencyStopWhenLandedHasPriorityOverFlying(void) {
+  // Fixture
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_EMERGENCY_STOP | SUPERVISOR_CB_IS_FLYING;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateLanded, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateExceptFreeFall, actual);
+}
+
 // Helpers ////////////////////////////////////////////////
 
 static bool check_state_transition(supervisorConditionBits_t conditions,
