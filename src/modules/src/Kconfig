@@ -60,6 +60,16 @@ config ESTIMATOR_KALMAN_ENABLE
     help
         Enable the Kalman (EKF) estimator.
 
+config ESTIMATOR_KALMAN_MAHONY
+    bool "Enable optional Mahony tilt / EKF yaw output"
+    default n
+    depends on ESTIMATOR_KALMAN_ENABLE
+    help
+        Estimate roll and pitch with a Mahony filter alongside the EKF.
+        Set kalman.mixedAtt to 1 to use its tilt with EKF yaw for attitude,
+        velocity and acceleration output. The runtime default is disabled.
+        Internal EKF state, covariance and measurement updates are unchanged.
+
 config ESTIMATOR_KALMAN_TDOA_OUTLIERFILTER_FALLBACK
     bool "Use 'old' TDoA outlier filter."
     default n
