@@ -341,6 +341,7 @@ static bool gpioSetup(DeckInfo *info, DeckCtrlGPIOPin pin, uint32_t direction, u
   return true;
 }
 
+// Must not depend on the deck firmware: the UART service is needed to replace it.
 static void bcCamDeckInit(DeckInfo *info) {
   if (isInit) {
     return;

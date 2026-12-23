@@ -73,6 +73,14 @@ void systemStart();
 void systemWaitStart(void);
 
 /**
+ * @brief Wait for the self-test to be done, whether or not it passed.
+ *
+ * All modules and decks are then initialized and tested. Use systemWaitStart()
+ * for anything that requires a passed self-test.
+ */
+void systemWaitSelftestDone(void);
+
+/**
  * @brief Request a system shutdown.
  * 
  * Initiates a shutdown of the entire system.
