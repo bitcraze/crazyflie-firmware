@@ -77,6 +77,7 @@ static uint32_t DCD_HandleSof_ISR(USB_OTG_CORE_HANDLE *pdev);
 
 static uint32_t DCD_HandleRxStatusQueueLevel_ISR(USB_OTG_CORE_HANDLE *pdev);
 static uint32_t DCD_WriteEmptyTxFifo(USB_OTG_CORE_HANDLE *pdev , uint32_t epnum);
+static void DCD_AbortEP0In(USB_OTG_CORE_HANDLE *pdev);
 
 static uint32_t DCD_HandleUsbReset_ISR(USB_OTG_CORE_HANDLE *pdev);
 static uint32_t DCD_HandleEnumDone_ISR(USB_OTG_CORE_HANDLE *pdev);
@@ -473,6 +474,39 @@ static uint32_t DCD_HandleInEP_ISR(USB_OTG_CORE_HANDLE *pdev)
 }
 
 /**
+* @brief  DCD_AbortEP0In
+*         Drops an EP0 IN transfer left by a control transfer the host
+*         abandoned, so it is not sent as the reply to the next request
+* @param  pdev: device instance
+* @retval None
+*/
+static void DCD_AbortEP0In(USB_OTG_CORE_HANDLE *pdev)
+{
+  USB_OTG_DEPCTL_TypeDef depctl;
+  USB_OTG_DIEPINTn_TypeDef diepint;
+  uint32_t count = 0;
+
+  depctl.d32 = USB_OTG_READ_REG32(&pdev->regs.INEP_REGS[0]->DIEPCTL);
+  if (!depctl.b.epena)
+  {
+    return;
+  }
+
+  depctl.d32 = 0;
+  depctl.b.snak = 1;
+  USB_OTG_MODIFY_REG32(&pdev->regs.INEP_REGS[0]->DIEPCTL, 0, depctl.d32);
+  depctl.b.epdis = 1;
+  USB_OTG_MODIFY_REG32(&pdev->regs.INEP_REGS[0]->DIEPCTL, 0, depctl.d32);
+  do
+  {
+    depctl.d32 = USB_OTG_READ_REG32(&pdev->regs.INEP_REGS[0]->DIEPCTL);
+  } while (depctl.b.epena && ++count < 10000);
+
+  CLEAR_IN_EP_INTR(0, epdisabled);
+  USB_OTG_FlushTxFifo(pdev, 0);
+}
+
+/**
 * @brief  DCD_HandleOutEP_ISR
 *         Indicates that an OUT EP has a pending Interrupt
 * @param  pdev: device instance
@@ -531,7 +565,8 @@ static uint32_t DCD_HandleOutEP_ISR(USB_OTG_CORE_HANDLE *pdev)
       /* Setup Phase Done (control EPs) */
       if ( doepint.b.setup )
       {
-        
+        DCD_AbortEP0In(pdev);
+
         /* inform the upper layer that a setup packet is available */
         /* SETUP COMPLETE */
         USBD_DCD_INT_fops->SetupStage(pdev);
