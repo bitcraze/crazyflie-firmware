@@ -1585,7 +1585,8 @@ static void service_poll_once_at(uint32_t now_ticks) {
 #if !defined(UNIT_TEST) && !defined(UNIT_TEST_MODE)
 static void bcCamUartTask(void *arg) {
   (void)arg;
-  systemWaitStart();
+  // Not systemWaitStart(): the deck must be flashable after a failed self-test
+  systemWaitSelftestDone();
   enter_firmware_mode();
 
   while (true) {

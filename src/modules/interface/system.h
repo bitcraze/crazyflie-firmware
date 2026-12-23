@@ -73,6 +73,13 @@ void systemStart();
 void systemWaitStart(void);
 
 /**
+ * @brief Wait for initialization and self-test to be done, successful or not.
+ *
+ * Use systemWaitStart() for anything that requires a passed self-test.
+ */
+void systemWaitSelftestDone(void);
+
+/**
  * @brief Request a system shutdown.
  * 
  * Initiates a shutdown of the entire system.

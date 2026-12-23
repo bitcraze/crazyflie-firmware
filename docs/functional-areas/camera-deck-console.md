@@ -5,9 +5,9 @@ page_id: camera_deck_console
 
 The Camera Deck sends startup and runtime console output to the Crazyflie over
 UART. Clients can discover and enable it as the `deck:bcCam` source of the
-[CRTP console](crtp/crtp_console.md). During normal startup, the source becomes
-available after the Crazyflie passes its self-tests and starts the deck
-service.
+[CRTP console](crtp/crtp_console.md). The source becomes available after the
+Crazyflie has run its self-tests, whether or not they passed, and has started
+the deck service.
 
 The `bcCam` driver enumerates the Camera Deck's Common Link service catalog
 and binds a compatible `console` service. It uses the advertised

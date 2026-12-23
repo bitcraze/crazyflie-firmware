@@ -97,6 +97,8 @@ STATIC_MEM_TASK_ALLOC(systemTask, SYSTEM_TASK_STACKSIZE);
 /* System wide synchronisation */
 xSemaphoreHandle canStartMutex;
 static StaticSemaphore_t canStartMutexBuffer;
+static xSemaphoreHandle selftestDoneMutex;
+static StaticSemaphore_t selftestDoneMutexBuffer;
 
 /* Private functions */
 static void systemTask(void *arg);
@@ -115,6 +117,8 @@ void systemInit(void)
 
   canStartMutex = xSemaphoreCreateMutexStatic(&canStartMutexBuffer);
   xSemaphoreTake(canStartMutex, portMAX_DELAY);
+  selftestDoneMutex = xSemaphoreCreateMutexStatic(&selftestDoneMutexBuffer);
+  xSemaphoreTake(selftestDoneMutex, portMAX_DELAY);
 
   usblinkInit();
   sysLoadInit();
@@ -313,6 +317,9 @@ void systemTask(void *arg)
   // Freeze also when the self-test failed, so that clients can still connect.
   consoleSourceFreeze();
 
+  // Also when the self-test failed, so that decks can still be flashed.
+  xSemaphoreGive(selftestDoneMutex);
+
   //Start the firmware
   if(pass)
   {
@@ -380,6 +387,15 @@ void systemWaitStart(void)
 
   xSemaphoreTake(canStartMutex, portMAX_DELAY);
   xSemaphoreGive(canStartMutex);
+}
+
+void systemWaitSelftestDone(void)
+{
+  while(!isInit)
+    vTaskDelay(2);
+
+  xSemaphoreTake(selftestDoneMutex, portMAX_DELAY);
+  xSemaphoreGive(selftestDoneMutex);
 }
 
 void systemRequestShutdown()
