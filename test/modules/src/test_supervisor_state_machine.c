@@ -708,6 +708,83 @@ void testEmergencyStopWhenLandedHasPriorityOverFlying(void) {
   TEST_ASSERT_EQUAL(supervisorStateExceptFreeFall, actual);
 }
 
+void testWarningLevelOutWdtTimeoutWhenNotFlyingGoesToLanded(void) {
+  // Fixture: setpoints went stale right after landing, motors at idle for long enough
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_COMMANDER_WDT_WARNING | SUPERVISOR_CB_COMMANDER_WDT_TIMEOUT;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateWarningLevelOut, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateLanded, actual);
+}
+
+void testWarningLevelOutWdtTimeoutWhenFlyingGoesToExceptFreeFall(void) {
+  // Fixture
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_IS_FLYING | SUPERVISOR_CB_COMMANDER_WDT_WARNING | SUPERVISOR_CB_COMMANDER_WDT_TIMEOUT;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateWarningLevelOut, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateExceptFreeFall, actual);
+}
+
+void testWarningLevelOutWdtWarningWhenNotFlyingGoesToLanded(void) {
+  // Fixture: flying hysteresis ends before the watchdog timeout
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_COMMANDER_WDT_WARNING;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateWarningLevelOut, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateLanded, actual);
+}
+
+void testWarningLevelOutWdtWarningWhenFlyingStaysInWarningLevelOut(void) {
+  // Fixture
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_IS_FLYING | SUPERVISOR_CB_COMMANDER_WDT_WARNING;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateWarningLevelOut, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateWarningLevelOut, actual);
+}
+
+void testWarningLevelOutTumbledWhenNotFlyingGoesToExceptFreeFall(void) {
+  // Fixture
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_IS_TUMBLED | SUPERVISOR_CB_COMMANDER_WDT_WARNING;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateWarningLevelOut, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateExceptFreeFall, actual);
+}
+
+void testWarningLevelOutEmergencyStopWhenNotFlyingGoesToExceptFreeFall(void) {
+  // Fixture
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_EMERGENCY_STOP | SUPERVISOR_CB_COMMANDER_WDT_WARNING | SUPERVISOR_CB_COMMANDER_WDT_TIMEOUT;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateWarningLevelOut, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateExceptFreeFall, actual);
+}
+
+void testWarningLevelOutSetpointsResumedGoesToFlying(void) {
+  // Fixture
+  const supervisorConditionBits_t conditions = SUPERVISOR_CB_ARMED | SUPERVISOR_CB_IS_FLYING;
+
+  // Test
+  const supervisorState_t actual = supervisorStateUpdate(supervisorStateWarningLevelOut, conditions);
+
+  // Assert
+  TEST_ASSERT_EQUAL(supervisorStateFlying, actual);
+}
+
 // Helpers ////////////////////////////////////////////////
 
 static bool check_state_transition(supervisorConditionBits_t conditions,
