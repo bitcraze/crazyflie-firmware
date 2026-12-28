@@ -785,7 +785,7 @@ gets the ready flag as an argument to its step.
 | `syslink2_apiservice_is_ready() bool` | Returns the ready flag. |
 | `syslink2_apiservice_set_unsolicited_handler(syslink2_apiservice_unsolicited_fn handler) void` | Sets the function that receives unsolicited frames, or NULL to drop them, which is the default. Called at init, possibly after the API Service task has started. |
 | `syslink2_apiservice_init(bccam_uart_runtime_t *runtime) void` | The public init functions of all apiservice units. Initializes the API Service unit and subunits. Passes `runtime` on to `syslink2_apiservice_channel_init`. Then creates the API Service task. Called once, from `bcCamDeckInit`. |
-| `syslink2_apiservice_step(uint32_t now_ticks) void` | Does one step, see [One step of syslink2_apiservice](#one-step-of-syslink2_apiservice). `now_ticks` is the current tick count. The API Service task reads it once per loop iteration with `xTaskGetTickCount()` and passes it in. It is passed on to `syslink2_apiservice_request_handling_step`. Called only from the API Service task, and from host tests. |
+| `syslink2_apiservice_step(uint32_t now_ticks) void` | Does one step, see [One step of syslink2_apiservice](#syslink2_apiservice_step). `now_ticks` is the current tick count. The API Service task reads it once per loop iteration with `xTaskGetTickCount()` and passes it in. It is passed on to `syslink2_apiservice_request_handling_step`. Called only from the API Service task, and from host tests. |
 
 ### Data
 
