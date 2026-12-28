@@ -296,7 +296,7 @@ static SupervisorStateTransition_t transitionsWarningLevelOut[] = {
   {
     .newState = supervisorStateExceptFreeFall,
 
-    .triggers = SUPERVISOR_CB_COMMANDER_WDT_TIMEOUT | SUPERVISOR_CB_IS_TUMBLED | SUPERVISOR_CB_EMERGENCY_STOP | SUPERVISOR_CB_DECK_FAULT,
+    .triggers = SUPERVISOR_CB_IS_TUMBLED | SUPERVISOR_CB_EMERGENCY_STOP | SUPERVISOR_CB_DECK_FAULT,
     .negatedTriggers = SUPERVISOR_CB_NONE,
     .triggerCombiner = supervisorAny,
 
@@ -305,8 +305,28 @@ static SupervisorStateTransition_t transitionsWarningLevelOut[] = {
   {
     .newState = supervisorStateExceptFreeFall,
 
+    .triggers = SUPERVISOR_CB_COMMANDER_WDT_TIMEOUT,
+    .negatedTriggers = SUPERVISOR_CB_NONE,
+    .triggerCombiner = supervisorAll,
+
+    .blockers = SUPERVISOR_CB_NONE,
+    .negatedBlockers = SUPERVISOR_CB_IS_FLYING,
+    .blockerCombiner = supervisorAll,
+  },
+  {
+    .newState = supervisorStateExceptFreeFall,
+
     .triggers = SUPERVISOR_CB_MOTORS_NOT_RESPONDING,
     .negatedTriggers = SUPERVISOR_CB_NONE,
+    .triggerCombiner = supervisorAll,
+
+    .blockerCombiner = supervisorNever,
+  },
+  {
+    .newState = supervisorStateLanded,
+
+    .triggers = SUPERVISOR_CB_NONE,
+    .negatedTriggers = SUPERVISOR_CB_IS_FLYING,
     .triggerCombiner = supervisorAll,
 
     .blockerCombiner = supervisorNever,
