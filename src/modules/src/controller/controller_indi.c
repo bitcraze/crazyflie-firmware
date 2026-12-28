@@ -218,7 +218,7 @@ void controllerINDI(control_t *control, const setpoint_t *setpoint,
 		//Proportional controller on attitude angles [rad]
 		rateDesired.roll 	= indi.reference_acceleration.err_p*(attitudeDesired.roll - radians(state->attitude.roll));
 		rateDesired.pitch 	= indi.reference_acceleration.err_q*(attitudeDesired.pitch - radians(state->attitude.pitch));
-		rateDesired.yaw 	= indi.reference_acceleration.err_r*(attitudeDesired.yaw - (-radians(state->attitude.yaw))); //negative yaw ENU  ->  NED
+		rateDesired.yaw 	= indi.reference_acceleration.err_r * shortest_signed_angle_radians(-radians(state->attitude.yaw), attitudeDesired.yaw);
 
 		// For roll and pitch, if velocity mode, overwrite rateDesired with the setpoint
 		// value. Also reset the PID to avoid error buildup, which can lead to unstable
