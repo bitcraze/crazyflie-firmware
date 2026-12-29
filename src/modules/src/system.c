@@ -351,7 +351,7 @@ void systemTask(void *arg)
     else
     {
       ledInit();
-      ledSet(SYS_LED, true);
+      ledSet(ERR_LED2, true);
     }
   }
   DEBUG_PRINT("Free heap: %d bytes\n", xPortGetFreeHeapSize());

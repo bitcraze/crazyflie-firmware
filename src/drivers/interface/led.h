@@ -51,10 +51,15 @@
 #define CHG_LED          LED_BLUE_L
 #define LOWBAT_LED       LED_RED_R
 #define LINK_DOWN_LED    LED_RED_L
-#define SYS_LED          LED_RED_R
 #define ERR_LED1         LED_RED_L
 #define ERR_LED2         LED_RED_R
 #define USER_NOTF_LED    LED_GREEN_R
+
+#ifdef CONFIG_ONBOARD_LED_COLOR_SCHEME_SKYBRUSH
+#  define SYS_LED          LED_GREEN_R
+#else
+#  define SYS_LED          LED_RED_R
+#endif
 
 #define LED_NUM 6
 
