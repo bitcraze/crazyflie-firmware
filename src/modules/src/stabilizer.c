@@ -334,14 +334,15 @@ static void stabilizerTask(void* param)
     // update sensorData struct (for logging variables)
     sensorsAcquire(&sensorData);
 
+    updateStateEstimatorAndControllerTypes();
+
+    // Keep the estimator running during health tests as well.
+    stateEstimator(&state, stabilizerStep);
+
     // Both branches only set the values in motorPwm, they are sent to the motors in one place below.
     if (healthShallWeRunTest()) {
       healthRunTests(&sensorData, &motorPwm);
     } else {
-      updateStateEstimatorAndControllerTypes();
-
-      stateEstimator(&state, stabilizerStep);
-
       // Critical for safety, be careful if you modify this code!
       const bool canFly = supervisorCanFly();
       crtpCommanderBlock(!canFly);
