@@ -133,12 +133,8 @@ First make sure that you have [SWIG](https://swig.org/) installed on your system
 
 ```
 $ make cf2_defconfig
-$ make silentoldconfig
 $ make test_python
 ```
-
-`make silentoldconfig` generates `build/include/generated/autoconf.h`, which the
-bindings need on a fresh checkout.
 
 The `test_python` target builds the bindings and runs the Python tests with the
 build directory on `PYTHONPATH`. If you want to import the generated bindings
