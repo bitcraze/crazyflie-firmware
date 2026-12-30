@@ -158,13 +158,21 @@ static void setStopRatios(motors_thrust_pwm_t *motorPwm)
 
 bool healthShallWeRunTest(void)
 {
-  if (startPropTest != false) {
+  if (testState != testDone) {
+    // The tests share state, ignore new requests until the running test has finished.
+    if (startPropTest || startBatTest) {
+      DEBUG_PRINT("A test is already running, request ignored.\n");
+      startPropTest = false;
+      startBatTest = false;
+    }
+  } else if (startPropTest != false) {
 #ifndef HEALTH_DISABLE_PROP_TEST
     testState = configureAcc;
 #else
   DEBUG_PRINT("Propeller test disabled for this platform.\n");
 #endif
     startPropTest = false;
+    tick = 0;
   } else if (startBatTest != false) {
 #ifndef HEALTH_DISABLE_BAT_TEST
     testState = testBattery;
