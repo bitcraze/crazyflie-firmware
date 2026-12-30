@@ -27,6 +27,7 @@
 #define __HEALTH_H__
  
 #include "sensors.h"
+#include "stabilizer_types.h"
 
 /**
  * Function that returns true if a health test has been started
@@ -37,9 +38,14 @@ bool healthShallWeRunTest(void);
  * Function running the health tests which should be called periodically at
  * the stabilizer loop rate.
  *
+ * The tests do not drive the motors directly, the caller is responsible for
+ * sending the values in motorPwm to the motors after each call.
+ *
  * @param sensors  Sensor data structure with recently acquired data.
+ * @param motorPwm  Motor values, updated when a test needs to change them. Must
+ *                  hold the values from the previous cycle when called.
  */
-void healthRunTests(sensorData_t *sensors);
+void healthRunTests(sensorData_t *sensors, motors_thrust_pwm_t *motorPwm);
 
 #endif //__HEALTH_H__
 

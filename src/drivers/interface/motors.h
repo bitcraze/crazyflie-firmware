@@ -302,7 +302,10 @@ void motorsDeInit(const MotorPerifDef** motorMapSelect);
 bool motorsTest(void);
 
 /**
- * Stops all the motors.
+ * Stops all the motors immediately, including sending the DSHOT frames.
+ *
+ * Intended for initialization and fault handlers, where the stabilizer loop is not running. Do not
+ * use it from the stabilizer loop, which sends the motor values once per cycle.
  */
 void motorsStop();
 /*
@@ -335,7 +338,8 @@ int motorsESCIsLo(uint32_t id);
 void motorsResetESCs(void);
 
 /**
- * Send DSHOT for all motors at once. Must be prepared first with motorsPrepareDshot()
+ * Send DSHOT for all motors at once. The values must be set first with motorsSetRatio(). Does nothing
+ * for brushed motors.
  */
 void motorsBurstDshot();
 

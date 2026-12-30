@@ -44,6 +44,7 @@
 #include "motors.h"
 #include "sensors.h"
 #include "pm.h"
+#include "power_distribution.h"
 #include "autoconf.h"
 
 #include "static_mem.h"
@@ -147,6 +148,14 @@ static bool evaluatePropTest(float low, float high, float value, uint8_t motor)
   return true;
 }
 
+static void setStopRatios(motors_thrust_pwm_t *motorPwm)
+{
+  for (int m = 0; m < NBR_OF_MOTORS; m++)
+  {
+    motorPwm->list[m] = powerDistributionStopRatio(m);
+  }
+}
+
 bool healthShallWeRunTest(void)
 {
   if (startPropTest != false) {
@@ -170,7 +179,7 @@ bool healthShallWeRunTest(void)
   return (testState != testDone);
 }
 
-void healthRunTests(sensorData_t *sensors)
+void healthRunTests(sensorData_t *sensors, motors_thrust_pwm_t *motorPwm)
 {
   const MotorHealthTestDef* healthTestSettings;
   int32_t sampleIndex;
@@ -187,7 +196,7 @@ void healthRunTests(sensorData_t *sensors)
     minSingleLoadedVoltage[MOTOR_M3] = minLoadedVoltage;
     minSingleLoadedVoltage[MOTOR_M4] = minLoadedVoltage;
     // Make sure motors are stopped first.
-    motorsStop();
+    setStopRatios(motorPwm);
   }
   if (testState == measureNoiseFloor)
   {
@@ -237,11 +246,11 @@ void healthRunTests(sensorData_t *sensors)
 
     if (tick == 1 && healthTestSettings->onPeriodMsec > 0)
     {
-      motorsSetRatio(motorToTest, propTestPWMRatio > 0 ? propTestPWMRatio : healthTestSettings->onPeriodPWMRatioProp);
+      motorPwm->list[motorToTest] = propTestPWMRatio > 0 ? propTestPWMRatio : healthTestSettings->onPeriodPWMRatioProp;
     }
     else if (tick == healthTestSettings->onPeriodMsec)
     {
-      motorsSetRatio(motorToTest, 0);
+      motorPwm->list[motorToTest] = 0;
     }
     else if (tick >= healthTestSettings->onPeriodMsec + healthTestSettings->offPeriodMsec)
     {
@@ -268,10 +277,10 @@ void healthRunTests(sensorData_t *sensors)
     }
     if (tick == 1)
     {
-      motorsSetRatio(MOTOR_M1, batTestPWMRatio > 0 ? batTestPWMRatio : healthTestSettings->onPeriodPWMRatioBat);
-      motorsSetRatio(MOTOR_M2, batTestPWMRatio > 0 ? batTestPWMRatio : healthTestSettings->onPeriodPWMRatioBat);
-      motorsSetRatio(MOTOR_M3, batTestPWMRatio > 0 ? batTestPWMRatio : healthTestSettings->onPeriodPWMRatioBat);
-      motorsSetRatio(MOTOR_M4, batTestPWMRatio > 0 ? batTestPWMRatio : healthTestSettings->onPeriodPWMRatioBat);
+      for (int m = 0; m < NBR_OF_MOTORS; m++)
+      {
+        motorPwm->list[m] = batTestPWMRatio > 0 ? batTestPWMRatio : healthTestSettings->onPeriodPWMRatioBat;
+      }
     }
     else if (tick < 50)
     {
@@ -280,7 +289,7 @@ void healthRunTests(sensorData_t *sensors)
     }
     else if (tick == 50)
     {
-      motorsStop();
+      setStopRatios(motorPwm);
       testState = evaluateBatResult;
     }
     tick++;

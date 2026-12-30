@@ -383,10 +383,7 @@ void motorsStop()
   }
 
 #ifdef CONFIG_MOTORS_ESC_PROTOCOL_DSHOT
-  if (motorMap[0]->drvType == BRUSHLESS)
-  {
-    motorsBurstDshot();
-  }
+  motorsBurstDshot();
 #endif
 }
 
@@ -657,6 +654,10 @@ static void motorsPrepareDshot(uint32_t id, uint16_t ratio)
  */
 void motorsBurstDshot()
 {
+  if (motorMap[0]->drvType != BRUSHLESS)
+  {
+    return;
+  }
 
   // Reset state
   dshotState[0] = DSHOT_STATE_OUTPUT;
