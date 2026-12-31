@@ -218,12 +218,26 @@ static void batteryCompensation(const motors_thrust_uncapped_t* motorThrustUncap
   }
 }
 
-static void setMotorRatios(const motors_thrust_pwm_t* motorPwm)
+// Output the motor values to the motors. This is the only place in the stabilizer loop that is
+// allowed to do so, and it must be called exactly once per cycle.
+static void sendMotorRatios(const motors_thrust_pwm_t* motorPwm)
 {
   motorsSetRatio(MOTOR_M1, motorPwm->motors.m1);
   motorsSetRatio(MOTOR_M2, motorPwm->motors.m2);
   motorsSetRatio(MOTOR_M3, motorPwm->motors.m3);
   motorsSetRatio(MOTOR_M4, motorPwm->motors.m4);
+
+#ifdef CONFIG_MOTORS_ESC_PROTOCOL_DSHOT
+  motorsBurstDshot();
+#endif
+}
+
+static void setStopRatios(motors_thrust_pwm_t* motorPwm)
+{
+  for (int motor = 0; motor < STABILIZER_NR_OF_MOTORS; motor++)
+  {
+    motorPwm->list[motor] = powerDistributionStopRatio(motor);
+  }
 }
 
 static void updateStateEstimatorAndControllerTypes() {
@@ -252,12 +266,11 @@ static void logCapWarning(const bool isCapped) {
   #endif
 }
 
-static void controlMotors(const control_t* control) {
+static void controlMotors(const control_t* control, motors_thrust_pwm_t* motorPwm) {
   powerDistribution(control, &motorThrustUncapped);
   batteryCompensation(&motorThrustUncapped, &motorThrustBatCompUncapped);
-  const bool isCapped = powerDistributionCap(&motorThrustBatCompUncapped, &motorPwm);
+  const bool isCapped = powerDistributionCap(&motorThrustBatCompUncapped, motorPwm);
   logCapWarning(isCapped);
-  setMotorRatios(&motorPwm);
 }
 
 void rateSupervisorTask(void *pvParameters) {
@@ -321,13 +334,15 @@ static void stabilizerTask(void* param)
     // update sensorData struct (for logging variables)
     sensorsAcquire(&sensorData);
 
+    updateStateEstimatorAndControllerTypes();
+
+    // Keep the estimator running during health tests as well.
+    stateEstimator(&state, stabilizerStep);
+
+    // Both branches only set the values in motorPwm, they are sent to the motors in one place below.
     if (healthShallWeRunTest()) {
-      healthRunTests(&sensorData);
+      healthRunTests(&sensorData, &motorPwm);
     } else {
-      updateStateEstimatorAndControllerTypes();
-
-      stateEstimator(&state, stabilizerStep);
-
       // Critical for safety, be careful if you modify this code!
       const bool canFly = supervisorCanFly();
       crtpCommanderBlock(!canFly);
@@ -358,30 +373,31 @@ static void stabilizerTask(void* param)
       // Critical for safety, be careful if you modify this code!
       // The supervisor will already set thrust to 0 in the setpoint if needed, but to be extra sure prevent motors from running.
       if (supervisorAreMotorsAllowedToRun()) {
-        controlMotors(&control);
-#ifdef CONFIG_MOTORS_ESC_PROTOCOL_DSHOT
-        motorsBurstDshot();
-#endif
+        controlMotors(&control, &motorPwm);
       } else {
-        motorsStop();
+        setStopRatios(&motorPwm);
       }
+    }
 
-      // Compute compressed log formats
-      compressState();
-      compressSetpoint();
+    // Critical for safety, be careful if you modify this code!
+    // Send before the logging work below, to keep the sensor to motor latency low.
+    sendMotorRatios(&motorPwm);
+
+    // Compute compressed log formats
+    compressState();
+    compressSetpoint();
 
 #ifdef CONFIG_DECK_USD
-      // Log data to uSD card if configured
-      if (usddeckLoggingEnabled()
-          && usddeckLoggingMode() == usddeckLoggingMode_SynchronousStabilizer
-          && RATE_DO_EXECUTE(usddeckFrequency(), stabilizerStep)) {
-        usddeckTriggerLogging();
-      }
-#endif
-      calcSensorToOutputLatency(&sensorData);
-      stabilizerStep++;
-      STATS_CNT_RATE_EVENT(&stabilizerRate);
+    // Log data to uSD card if configured
+    if (usddeckLoggingEnabled()
+        && usddeckLoggingMode() == usddeckLoggingMode_SynchronousStabilizer
+        && RATE_DO_EXECUTE(usddeckFrequency(), stabilizerStep)) {
+      usddeckTriggerLogging();
     }
+#endif
+    calcSensorToOutputLatency(&sensorData);
+    stabilizerStep++;
+    STATS_CNT_RATE_EVENT(&stabilizerRate);
 
     xSemaphoreGive(xRateSupervisorSemaphore);
   }
