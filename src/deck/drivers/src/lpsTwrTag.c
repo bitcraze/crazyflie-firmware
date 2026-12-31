@@ -70,9 +70,9 @@ static lpsTwrAlgoOptions_t defaultOptions = {
 
    .combinedAnchorPositionOk = false,
 
- #ifdef LPS_TDMA_ENABLE
+ #ifdef CONFIG_DECK_LOCO_TDMA
    .useTdma = true,
-   .tdmaSlot = TDMA_SLOT,
+   .tdmaSlot = CONFIG_DECK_LOCO_TDMA_SLOT,
  #endif
 
    // To set a static anchor position from startup, uncomment and modify the
